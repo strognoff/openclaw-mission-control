@@ -22,7 +22,6 @@ import type {
   Agent,
   AgentStatus,
   Event,
-  EventType,
 } from "@openclaw-mc/shared";
 import {
   eventDot,
@@ -38,6 +37,7 @@ import {
   RunCompleteIcon,
   RunFailedIcon,
   RunIcon,
+  ServerIcon,
   ThinkingIcon,
   ToolIcon,
   WaitingIcon,
@@ -47,7 +47,13 @@ import {
   useAgents,
   useConnection,
   useEvents,
+  useSnapshotActivity,
+  useSnapshots,
 } from "@/components/LiveStreamProvider";
+import {
+  ACTIVITY_KIND_TONES,
+  type ActivityKind,
+} from "@/lib/live-state";
 
 interface Props {
   /** Optional buffer cap. Kept for API stability; provider owns the cap. */
@@ -57,7 +63,7 @@ interface Props {
 interface AggregatedEntry {
   /** First event id in this aggregate — stable React key. */
   id: string;
-  type: EventType;
+  type: string;
   agentId: string;
   agentName: string;
   status: AgentStatus | null;
@@ -69,6 +75,13 @@ interface AggregatedEntry {
   count: number;
   /** True only for aggregates that were just created (triggers fade-in). */
   fresh: boolean;
+  /**
+   * Where the row came from:
+   *   - "event"    — a real Event record delivered over SSE,
+   *   - "snapshot" — a real change observed between two consecutive
+   *                 stored collector snapshots.
+   */
+  source: "event" | "snapshot";
 }
 
 const MAX_DISPLAY = 10;
@@ -87,6 +100,14 @@ const TYPE_ICON: Record<string, React.ReactNode> = {
   waiting: <WaitingIcon className="h-3.5 w-3.5" />,
   heartbeat: <HeartbeatIcon className="h-3.5 w-3.5" />,
   status_changed: <IdleIcon className="h-3.5 w-3.5" />,
+  // Snapshot-derived kinds — real changes observed between two stored
+  // collector observations.
+  job_started: <RunIcon className="h-3.5 w-3.5" />,
+  job_finished: <RunCompleteIcon className="h-3.5 w-3.5" />,
+  job_status: <RunIcon className="h-3.5 w-3.5" />,
+  gateway_changed: <ServerIcon className="h-3.5 w-3.5" />,
+  health_changed: <HeartbeatIcon className="h-3.5 w-3.5" />,
+  observed: <ActivityIcon className="h-3.5 w-3.5" />,
 };
 
 const TYPE_LABEL: Record<string, string> = {
@@ -102,6 +123,12 @@ const TYPE_LABEL: Record<string, string> = {
   waiting: "waiting",
   heartbeat: "heartbeat",
   status_changed: "status",
+  job_started: "job started",
+  job_finished: "job finished",
+  job_status: "job status",
+  gateway_changed: "gateway",
+  health_changed: "health",
+  observed: "observed",
 };
 
 const ALL_TAB = "all";
@@ -160,6 +187,7 @@ function aggregateEvents(
         lastTimestamp: e.timestamp,
         count: 1,
         fresh: freshIds.has(e.id),
+        source: "event",
       });
     }
   }
@@ -173,6 +201,8 @@ export function LiveActivityFeed({ maxBuffer: _maxBuffer = 500 }: Props = {}) {
   const events = useEvents();
   const agents = useAgents();
   const connection = useConnection();
+  const snapshots = useSnapshots();
+  const snapshotActivity = useSnapshotActivity(80);
 
   const [tab, setTab] = useState<string>(ALL_TAB);
   const [hideHeartbeat, setHideHeartbeat] = useState<boolean>(false);
@@ -268,13 +298,50 @@ export function LiveActivityFeed({ maxBuffer: _maxBuffer = 500 }: Props = {}) {
     for (const e of filtered) {
       c[e.agentId] = (c[e.agentId] ?? 0) + 1;
     }
+    for (const entry of snapshotActivity) {
+      if (tab !== ALL_TAB && entry.agentId !== tab) continue;
+      c[ALL_TAB] = (c[ALL_TAB] ?? 0) + 1;
+      c[entry.agentId] = (c[entry.agentId] ?? 0) + 1;
+    }
     return c;
-  }, [filtered]);
+  }, [filtered, snapshotActivity, tab]);
 
   const aggregated = useMemo(
     () => aggregateEvents(filtered, agentMap, MAX_DISPLAY, freshIds),
     [filtered, agentMap, freshIds],
   );
+
+  // Rows derived from the stored collector observations: a real change
+  // between two consecutive snapshots. No synthetic rows — a pair of
+  // identical observations produces nothing.
+  const snapshotRows = useMemo<AggregatedEntry[]>(() => {
+    return snapshotActivity
+      .filter((entry) => tab === ALL_TAB || entry.agentId === tab)
+      .map((entry) => ({
+        id: entry.id,
+        type: entry.kind,
+        agentId: entry.agentId,
+        agentName: entry.agentName,
+        status: (entry.status as AgentStatus | null) ?? null,
+        activity: entry.detail,
+        tool: null,
+        firstTimestamp: entry.at,
+        lastTimestamp: entry.at,
+        count: 1,
+        fresh: false,
+        source: "snapshot" as const,
+      }));
+  }, [snapshotActivity, tab]);
+
+  // Event rows and snapshot rows in one timeline, newest first.
+  const rows = useMemo(() => {
+    const merged = [...aggregated, ...snapshotRows];
+    merged.sort(
+      (a, b) =>
+        Date.parse(b.lastTimestamp) - Date.parse(a.lastTimestamp),
+    );
+    return merged.slice(0, MAX_DISPLAY);
+  }, [aggregated, snapshotRows]);
 
   // Sorted agent list for the tab strip — online first, then alphabetical.
   const sortedAgents = useMemo(() => {
@@ -349,14 +416,19 @@ export function LiveActivityFeed({ maxBuffer: _maxBuffer = 500 }: Props = {}) {
         <div className="flex items-center gap-2 text-sm">
           <ActivityIcon className="h-4 w-4 text-ink-400" />
           <span className="text-ink-200">
-            <span className="font-medium">{aggregated.length}</span>{" "}
+            <span className="font-medium">{rows.length}</span>{" "}
             <span className="text-ink-500">
-              aggregated row{aggregated.length === 1 ? "" : "s"}
+              row{rows.length === 1 ? "" : "s"}
             </span>
             <span className="text-ink-700"> · </span>
             <span className="text-ink-500">
               <span className="font-mono text-ink-300">{filtered.length}</span>{" "}
-              raw event{filtered.length === 1 ? "" : "s"}
+              event{filtered.length === 1 ? "" : "s"}
+            </span>
+            <span className="text-ink-700"> · </span>
+            <span className="text-ink-500">
+              <span className="font-mono text-ink-300">{snapshots.length}</span>{" "}
+              observation{snapshots.length === 1 ? "" : "s"}
             </span>
           </span>
         </div>
@@ -396,20 +468,47 @@ export function LiveActivityFeed({ maxBuffer: _maxBuffer = 500 }: Props = {}) {
 
       {/* Aggregated list */}
       <ul className="mc-scroll divide-y divide-ink-800/60">
-        {aggregated.length === 0 ? (
+        {rows.length === 0 ? (
           <li className="px-4 py-12 text-center text-sm text-ink-500">
-            No activity yet for{" "}
-            <span className="text-ink-300">
-              {tab === ALL_TAB ? "any agent" : agentMap.get(tab)?.name ?? tab}
-            </span>
-            .
-            <p className="mt-1 text-xs text-ink-600">
-              Events appear here as agents heartbeat, run tasks, and call tools.
-            </p>
+            {snapshots.length === 0 ? (
+              <>
+                No snapshot history yet — data unavailable.
+                <p className="mt-1 text-xs text-ink-600">
+                  The collector has not recorded an observation for{" "}
+                  <span className="text-ink-300">
+                    {tab === ALL_TAB ? "any agent" : agentMap.get(tab)?.name ?? tab}
+                  </span>
+                  , so no live activity can be derived.
+                </p>
+              </>
+            ) : (
+              <>
+                No observed changes in the last {snapshots.length} snapshot
+                {snapshots.length === 1 ? "" : "s"}.
+                <p className="mt-1 text-xs text-ink-600">
+                  This feed only shows real differences between two consecutive
+                  observations — a job that started, finished or changed
+                  status, a status change, a gateway or health change.
+                </p>
+              </>
+            )}
           </li>
         ) : (
-          aggregated.map((entry) => {
-            const colors = eventColor(entry.type);
+          rows.map((entry) => {
+            const colors =
+              entry.source === "snapshot"
+                ? (() => {
+                    const tone =
+                      ACTIVITY_KIND_TONES[entry.type as ActivityKind] ??
+                      ACTIVITY_KIND_TONES.observed;
+                    return {
+                      bg: tone.bg,
+                      text: tone.text,
+                      ring: tone.ring,
+                      iconText: tone.text,
+                    };
+                  })()
+                : eventColor(entry.type);
             const typeLabel = TYPE_LABEL[entry.type] ?? entry.type;
             const typeIcon = TYPE_ICON[entry.type] ?? (
               <ActivityIcon className="h-3.5 w-3.5" />
@@ -419,6 +518,9 @@ export function LiveActivityFeed({ maxBuffer: _maxBuffer = 500 }: Props = {}) {
             return (
               <li
                 key={entry.id}
+                data-testid="activity-row"
+                data-kind={entry.type}
+                data-source={entry.source}
                 className={`flex items-center gap-3 px-4 py-2.5 sm:px-5 ${
                   entry.fresh ? "mc-fade-in" : ""
                 }`}

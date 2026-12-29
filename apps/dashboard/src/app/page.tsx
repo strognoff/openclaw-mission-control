@@ -38,11 +38,13 @@ export default async function OverviewPage() {
     <LiveStreamProvider
       initialAgents={agents}
       initialEvents={recent.events}
+      initialSnapshots={snapshots}
+      initialNow={Date.now()}
       streamUrl={liveStreamUrl()}
     >
       <div className="space-y-10">
-        <SnapshotPanel initialSnapshots={snapshots} />
-        <details className="mc-card p-5"><summary className="cursor-pointer text-sm font-medium text-ink-300">Agent office & detail view</summary><div className="mt-5"><AgentsSection /></div></details>
+        <SnapshotPanel />
+        <details className="mc-card p-5" data-testid="agent-office-panel"><summary className="cursor-pointer text-sm font-medium text-ink-300">Agent office & detail view</summary><div className="mt-5"><AgentsSection /></div></details>
         <LiveActivitySection />
       </div>
     </LiveStreamProvider>

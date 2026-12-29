@@ -33,9 +33,18 @@
 
 import { useMemo } from "react";
 import Link from "next/link";
-import type { Agent, AgentStatus } from "@openclaw-mc/shared";
-import { statusColors } from "@/lib/format";
-import { useAgents } from "@/components/LiveStreamProvider";
+import type { Agent } from "@openclaw-mc/shared";
+import {
+  ACTIVITY_SPRITES,
+  ACTIVITY_TONES,
+  type LiveAgentState,
+} from "@/lib/live-state";
+import {
+  useAgents,
+  useLiveAgentStates,
+  useNow,
+} from "@/components/LiveStreamProvider";
+import { deriveLiveAgentState } from "@/lib/live-state";
 
 interface Props {
   /** Click an agent to jump to their detail page. */
@@ -64,67 +73,37 @@ const DESK_POSITIONS: ReadonlyArray<{ x: number; y: number; row: number }> = [
   { x: 72, y: 70, row: 1 },
 ];
 
-const STATUS_SPRITE: Record<
-  AgentStatus,
-  { ringClass: string; bodyClass: string; label: string }
-> = {
-  IDLE: {
-    ringClass: "bg-emerald-400/70",
-    bodyClass: "bg-emerald-300",
-    label: "idle",
-  },
-  WORKING: {
-    ringClass: "bg-amber-400/70",
-    bodyClass: "bg-amber-300",
-    label: "working",
-  },
-  THINKING: {
-    ringClass: "bg-sky-400/70",
-    bodyClass: "bg-sky-300",
-    label: "thinking",
-  },
-  TOOL: {
-    ringClass: "bg-indigo-400/70",
-    bodyClass: "bg-indigo-300",
-    label: "tool",
-  },
-  WAITING: {
-    ringClass: "bg-fuchsia-400/70",
-    bodyClass: "bg-fuchsia-300",
-    label: "waiting",
-  },
-  COMPLETE: {
-    ringClass: "bg-emerald-400/70",
-    bodyClass: "bg-emerald-300",
-    label: "complete",
-  },
-  ERROR: {
-    ringClass: "bg-rose-400/70",
-    bodyClass: "bg-rose-300",
-    label: "error",
-  },
-  UNKNOWN: { ringClass: "bg-ink-500/60", bodyClass: "bg-ink-400", label: "unknown" },
-  OFFLINE: {
-    ringClass: "bg-ink-700/70",
-    bodyClass: "bg-ink-600",
-    label: "offline",
-  },
-};
-
+/**
+ * Presentation per derived live activity — see `ACTIVITY_SPRITES` in
+ * @/lib/live-state. The sprite follows the *derived* state (running /
+ * idle / stale / unavailable), never the cached `currentStatus` column,
+ * which is why an agent with no recent observation no longer renders as
+ * a generic "waiting".
+ */
 function avatarLetter(name: string): string {
   const m = name.trim().match(/[a-zA-Z0-9]/);
   return ((m?.[0] ?? "?") as string).toUpperCase();
 }
 
-function Desk({ agent, hrefBase }: { agent: PositionedAgent; hrefBase: string }) {
-  const sprite = STATUS_SPRITE[agent.currentStatus] ?? STATUS_SPRITE.OFFLINE;
-  const offline = agent.currentStatus === "OFFLINE";
+function Desk({
+  agent,
+  state,
+  hrefBase,
+}: {
+  agent: PositionedAgent;
+  state: LiveAgentState;
+  hrefBase: string;
+}) {
+  const sprite = ACTIVITY_SPRITES[state.activity] ?? ACTIVITY_SPRITES.unavailable;
+  const tone = ACTIVITY_TONES[state.activity] ?? ACTIVITY_TONES.unavailable;
+  const offline = state.availability === "unavailable";
   return (
     <Link
       href={`${hrefBase}/${agent.id}`}
       className="group absolute -translate-x-1/2 -translate-y-1/2 transition-transform duration-300 hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-fuchsia-400/60"
       style={{ left: `${agent._x}%`, top: `${agent._y}%` }}
       aria-label={`${agent.name} — ${sprite.label}`}
+      title={`${agent.name} — ${state.headline}`}
     >
       {/* Desk surface */}
       <div
@@ -162,11 +141,13 @@ function Desk({ agent, hrefBase }: { agent: PositionedAgent; hrefBase: string })
         <div className="pointer-events-none absolute -bottom-5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-ink-950/85 px-1.5 py-0.5 font-mono text-[10px] text-ink-200 ring-1 ring-white/10 shadow-sm">
           {agent.name.length > 14 ? `${agent.name.slice(0, 13)}…` : agent.name}
         </div>
-        {/* Status pill on hover */}
+        {/* Derived live state, always visible (not only on hover) */}
+        <div className="pointer-events-none absolute -top-2 right-0 translate-x-1/4 whitespace-nowrap rounded-md bg-ink-950/85 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-ink-300 ring-1 ring-white/10">
+          {state.headline}
+        </div>
+        {/* Status pill on hover — derived live state */}
         <div
-          className={`pointer-events-none absolute -top-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full px-2 py-0.5 text-[9px] font-medium uppercase tracking-wider opacity-0 ring-1 ring-white/10 transition-opacity duration-200 group-hover:opacity-100 ${
-            statusColors(agent.currentStatus).bg
-          } ${statusColors(agent.currentStatus).text}`}
+          className={`pointer-events-none absolute -top-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full px-2 py-0.5 text-[9px] font-medium uppercase tracking-wider opacity-0 ring-1 ring-white/10 transition-opacity duration-200 group-hover:opacity-100 ${tone.bg} ${tone.text}`}
         >
           {sprite.label}
         </div>
@@ -192,14 +173,19 @@ function EmptyOffice() {
 
 export function OfficeView({ hrefBase = "" }: Props = {}) {
   const allAgents = useAgents();
+  const states = useLiveAgentStates();
+  const now = useNow();
 
-  // Sort: online before offline (stable inside each group), then name.
-  // Assign desk positions based on that.
+  // Sort by derived availability: fresh observations first, then stale,
+  // then agents we have never heard from. Within a group, by name.
   const positioned = useMemo(() => {
+    const rank = (a: Agent) => {
+      const availability = states.get(a.id)?.availability ?? "unavailable";
+      return availability === "fresh" ? 0 : availability === "stale" ? 1 : 2;
+    };
     const sorted = [...allAgents].sort((a, b) => {
-      const aOffline = a.currentStatus === "OFFLINE" ? 1 : 0;
-      const bOffline = b.currentStatus === "OFFLINE" ? 1 : 0;
-      if (aOffline !== bOffline) return aOffline - bOffline;
+      const r = rank(a) - rank(b);
+      if (r !== 0) return r;
       return a.name.localeCompare(b.name);
     });
     return sorted.map((a, i) => ({
@@ -207,7 +193,7 @@ export function OfficeView({ hrefBase = "" }: Props = {}) {
       _x: DESK_POSITIONS[i % DESK_POSITIONS.length].x,
       _y: DESK_POSITIONS[i % DESK_POSITIONS.length].y,
     }));
-  }, [allAgents]);
+  }, [allAgents, states]);
 
   if (allAgents.length === 0) {
     return (
@@ -223,6 +209,7 @@ export function OfficeView({ hrefBase = "" }: Props = {}) {
       <div
         className="relative aspect-[16/9] w-full overflow-hidden bg-gradient-to-br from-ink-900/70 via-ink-950/60 to-indigo-950/40"
         role="img"
+        data-testid="office-scene"
         aria-label={`Virtual office with ${positioned.length} agents at their desks`}
       >
         {/* Floor + grid lines */}
@@ -344,7 +331,12 @@ export function OfficeView({ hrefBase = "" }: Props = {}) {
 
         {/* Agents overlaid via absolutely positioned Links */}
         {positioned.map((agent) => (
-          <Desk key={agent.id} agent={agent} hrefBase={hrefBase} />
+          <Desk
+            key={agent.id}
+            agent={agent}
+            state={states.get(agent.id) ?? deriveLiveAgentState(undefined, now)}
+            hrefBase={hrefBase}
+          />
         ))}
       </div>
 
@@ -354,29 +346,22 @@ export function OfficeView({ hrefBase = "" }: Props = {}) {
           <span>Legend:</span>
           {(
             [
-              ["IDLE", "idle"],
-              ["WORKING", "working"],
-              ["THINKING", "thinking"],
-              ["TOOL", "tool"],
-              ["WAITING", "waiting"],
-              ["COMPLETE", "complete"],
-              ["ERROR", "error"],
-              ["OFFLINE", "offline"],
-            ] as Array<[AgentStatus, string]>
-          ).map(([status, label]) => {
-            const sprite = STATUS_SPRITE[status];
-            return (
-              <span key={status} className="inline-flex items-center gap-1.5">
-                <span
-                  className={`h-2 w-2 rounded-full ${sprite.bodyClass}`}
-                  aria-hidden
-                />
-                <span className="font-mono text-[10px] uppercase tracking-wider text-ink-400">
-                  {label}
-                </span>
+              ["running", ACTIVITY_SPRITES.running],
+              ["idle", ACTIVITY_SPRITES.idle],
+              ["stale", ACTIVITY_SPRITES.stale],
+              ["unavailable", ACTIVITY_SPRITES.unavailable],
+            ] as Array<[string, { ringClass: string; bodyClass: string; label: string }]>
+          ).map(([status, sprite]) => (
+            <span key={status} className="inline-flex items-center gap-1.5">
+              <span
+                className={`h-2 w-2 rounded-full ${sprite.bodyClass}`}
+                aria-hidden
+              />
+              <span className="font-mono text-[10px] uppercase tracking-wider text-ink-400">
+                {sprite.label}
               </span>
-            );
-          })}
+            </span>
+          ))}
         </div>
         <p className="text-[11px] text-ink-600">
           Inspired by{" "}

@@ -1,26 +1,33 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import type { SnapshotRecord } from "@openclaw-mc/shared";
+import {
+  useAgents,
+  useLiveAgentStates,
+  useNow,
+  useSnapshotError,
+  useSnapshots,
+} from "@/components/LiveStreamProvider";
+import { deriveLiveAgentState } from "@/lib/live-state";
 
-const fleet = [
-  {id:"quinn",name:"Quinn",role:"Publishing & intelligence",accent:"#a78bfa"},
-  {id:"rod",name:"Rod",role:"Big Dino production",accent:"#fb923c"},
-  {id:"nova",name:"Nova",role:"Automation & operations",accent:"#38bdf8"},
-  {id:"jarvis",name:"Jarvis",role:"Finance & everyday planning",accent:"#34d399"},
-] as const;
-const staleAfter = 180000;
+/**
+ * Presentation metadata for the known crew. The roster itself is NOT
+ * hardcoded: it comes from the agents the API actually reports, so an agent
+ * that exists is shown and an agent that does not exist is not invented.
+ */
+const crew:Record<string,{role:string;accent:string}> = {
+  quinn:{role:"Publishing & intelligence",accent:"#a78bfa"},
+  rod:{role:"Big Dino production",accent:"#fb923c"},
+  nova:{role:"Automation & operations",accent:"#38bdf8"},
+  jarvis:{role:"Finance & everyday planning",accent:"#34d399"},
+};
 const tones:Record<string,string> = {
   ok:"bg-emerald-500/10 text-emerald-200 ring-emerald-500/30",
   stale:"bg-amber-500/10 text-amber-200 ring-amber-500/30",
   unreachable:"bg-rose-500/10 text-rose-200 ring-rose-500/30",
   unknown:"bg-ink-800 text-ink-300 ring-ink-700",
 };
-const apiPrefix=()=> (process.env.NEXT_PUBLIC_MC_API_PROXY || "/agents/api/v1/agents").replace(/\/+$/,"");
-function health(s:SnapshotRecord|undefined,now:number|null) {
-  if (!s) return "unknown";
-  return now!==null && now-Date.parse(s.collectedAt)>staleAfter ? "stale" : s.health;
-}
 function bytes(n:number|null|undefined) {
   if(n===null||n===undefined||!Number.isFinite(n))return "—";
   return (n/1024**3).toFixed(1)+" GiB";
@@ -58,29 +65,21 @@ function Sparkline({points,accent}:{points:number[];accent:string}) {
   const w=140,h=28,max=Math.max(100,...usable);
   return <svg role="img" aria-label="CPU trend, measured samples" width={w} height={h} viewBox={`0 0 ${w} ${h}`}><polyline points={usable.map((p,i)=>`${i*w/(usable.length-1)},${h-p*h/max}`).join(" ")} fill="none" stroke={accent} strokeWidth="1.6"/></svg>;
 }
-export function SnapshotPanel({initialSnapshots}:{initialSnapshots:SnapshotRecord[]}) {
-  const [snapshots,setSnapshots]=useState(initialSnapshots);
-  const [now,setNow]=useState<number|null>(null);
-  const [failed,setFailed]=useState(false);
-  const last=useRef(0),inflight=useRef(false);
-  const refresh=useCallback(async()=>{
-    const t=Date.now();if(inflight.current||t-last.current<2500)return;
-    inflight.current=true;last.current=t;
-    try{
-      const r=await fetch(`${apiPrefix()}/snapshots?limit=120`,{cache:"no-store"});
-      if(!r.ok)throw Error("unavailable");
-      const b=await r.json() as {snapshots:SnapshotRecord[]};
-      setSnapshots(b.snapshots??[]);setNow(Date.now());setFailed(false);
-    }catch{setFailed(true);}
-    finally{inflight.current=false;}
-  },[]);
-  useEffect(()=>{
-    setNow(Date.now());
-    const on=()=>{void refresh();};
-    window.addEventListener("mc:snapshot",on);
-    const timer=window.setInterval(()=>{setNow(Date.now());void refresh();},30000);
-    return()=>{window.removeEventListener("mc:snapshot",on);window.clearInterval(timer);};
-  },[refresh]);
+export function SnapshotPanel() {
+  // The provider owns the single snapshot poller; this panel renders the
+  // stored observations it has and derives every figure from them.
+  const snapshots=useSnapshots();
+  const now=useNow();
+  const snapshotError=useSnapshotError();
+  const states=useLiveAgentStates();
+  const agents=useAgents();
+  // The real roster, in the order the API reports it.
+  const fleet=useMemo(()=>agents.map(a=>({
+    id:a.id,
+    name:a.name||a.id,
+    role:crew[a.id]?.role??"Agent",
+    accent:crew[a.id]?.accent??"#94a3b8",
+  })),[agents]);
   const {latest,series}=useMemo(()=>{
     const latest=new Map<string,SnapshotRecord>(),series=new Map<string,SnapshotRecord[]>();
     for(const s of snapshots){
@@ -90,10 +89,13 @@ export function SnapshotPanel({initialSnapshots}:{initialSnapshots:SnapshotRecor
     return{latest,series};
   },[snapshots]);
   const current=fleet.map(f=>latest.get(f.id));
-  const fresh=current.filter((s):s is SnapshotRecord=>!!s&&health(s,now)==="ok");
-  const active=fresh.reduce((n,s)=>n+s.jobs.filter(j=>j.running).length,0);
-  const enabled=fresh.reduce((n,s)=>n+s.jobs.filter(j=>j.enabled).length,0);
-  const flagged=fresh.reduce((n,s)=>n+s.jobs.filter(j=>errorStatus(j.status)).length,0);
+  // Live state per agent, derived from the newest stored observation.
+  // An agent with no observation at all is "unavailable", never "idle".
+  const live=fleet.map(f=>states.get(f.id)??deriveLiveAgentState(undefined,now));
+  const fresh=live.filter(s=>s.availability==="fresh");
+  const active=fresh.reduce((n,s)=>n+s.runningCount,0);
+  const enabled=fresh.reduce((n,s)=>n+s.enabledJobCount,0);
+  const flagged=fresh.reduce((n,s)=>n+s.failedRunCount,0);
   const newest=current.filter((s):s is SnapshotRecord=>!!s).map(s=>s.collectedAt).sort().at(-1);
   return <section className="space-y-6">
     <div className="relative overflow-hidden rounded-3xl border border-indigo-500/25 bg-gradient-to-br from-slate-900 via-slate-950 to-indigo-950/50 p-5 shadow-2xl shadow-black/25 sm:p-8">
@@ -102,7 +104,7 @@ export function SnapshotPanel({initialSnapshots}:{initialSnapshots:SnapshotRecor
         <div>
           <p className="text-[10px] font-bold uppercase tracking-[0.28em] text-sky-300">Fleet operations · Live telemetry</p>
           <h2 className="mt-2 text-3xl font-semibold tracking-tight text-white sm:text-4xl">Your crew, at a glance.</h2>
-          <p className="mt-2 max-w-xl text-sm text-slate-400">Four agents. One lightweight, read-only view. No model calls or bot modifications for monitoring.</p>
+          <p className="mt-2 max-w-xl text-sm text-slate-400">One lightweight, read-only view of the agents the API reports. No model calls or bot modifications for monitoring.</p>
         </div>
         <div className="rounded-xl border border-slate-700/80 bg-slate-950/70 px-4 py-3 text-right">
           <p className="text-xs text-slate-400">Latest observation · UK</p>
@@ -111,7 +113,7 @@ export function SnapshotPanel({initialSnapshots}:{initialSnapshots:SnapshotRecor
       </div>
       <div className="relative mt-7 grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[
-          {label:"Reachable / ready",value:`${fresh.length}/4`,note:"Fresh verified snapshots",color:"text-emerald-300"},
+          {label:"Reachable / ready",value:`${fresh.length}/${fleet.length}`,note:"Fresh observations",color:"text-emerald-300"},
           {label:"Running jobs",value:fresh.length?String(active):"—",note:"Only fresh ready hosts",color:"text-sky-300"},
           {label:"Enabled jobs",value:fresh.length?String(enabled):"—",note:"Observed scheduler state",color:"text-indigo-300"},
           {label:"Last-run failures",value:fresh.length?String(flagged):"—",note:"Known failed last runs",color:flagged?"text-amber-300":"text-slate-100"},
@@ -121,21 +123,23 @@ export function SnapshotPanel({initialSnapshots}:{initialSnapshots:SnapshotRecor
           <p className="mt-1 text-[10px] text-slate-500">{x.note}</p>
         </div>)}
       </div>
-      {failed&&<p className="relative mt-4 text-xs text-amber-300">Refresh unavailable; displayed observations can become stale.</p>}
+      {snapshotError&&<p className="relative mt-4 text-xs text-amber-300">Refresh unavailable; displayed observations can become stale.</p>}
+      {snapshots.length===0&&!snapshotError&&<p className="relative mt-4 text-xs text-amber-300">No observations received yet — the fleet state is unavailable, not idle.</p>}
     </div>
     <div className="flex items-center justify-between gap-2">
       <div><h3 className="text-xl font-semibold text-slate-100">Agent fleet</h3><p className="mt-1 text-xs text-slate-400">Scheduler and host observations · seconds/minutes, not estimates</p></div>
-      <span className="whitespace-nowrap rounded-full border border-slate-700 px-3 py-1.5 text-xs text-slate-400">4 agents</span>
+      <span className="whitespace-nowrap rounded-full border border-slate-700 px-3 py-1.5 text-xs text-slate-400">{fleet.length} agents</span>
     </div>
     <div className="grid gap-5 lg:grid-cols-2">
       {fleet.map(f=>{
-        const s=latest.get(f.id),h=health(s,now),jobs=s?.jobs??[],r=s?.resources;
-        const running=jobs.filter(j=>j.running);
+        const s=latest.get(f.id),jobs=s?.jobs??[],r=s?.resources;
+        const state=states.get(f.id)??deriveLiveAgentState(undefined,now);
+        const running=state.runningJobs;
         const upcoming=jobs.filter(j=>j.enabled&&j.nextRunAt).sort((a,b)=>Date.parse(a.nextRunAt!)-Date.parse(b.nextRunAt!))[0];
         const lastRun=jobs.filter(j=>j.lastRunAt).sort((a,b)=>Date.parse(b.lastRunAt!)-Date.parse(a.lastRunAt!))[0];
         const cpu=r?.cpuPercent??null;
         const history=(series.get(f.id)??[]).slice().reverse().map(x=>x.resources?.cpuPercent).filter((x):x is number=>typeof x==="number"&&Number.isFinite(x));
-        const current=h==="ok";
+        const current=state.availability==="fresh";
         const sampled=s?.logs?.find(x=>x.category==="sample");
         const errors=s?.logs?.filter(x=>x.level==="ERROR").reduce((n,x)=>n+x.count,0)??0;
         const warns=s?.logs?.filter(x=>x.level==="WARN").reduce((n,x)=>n+x.count,0)??0;
@@ -145,15 +149,15 @@ export function SnapshotPanel({initialSnapshots}:{initialSnapshots:SnapshotRecor
             <div className="flex gap-3"><div className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl border border-slate-700 text-xl font-bold" style={{color:f.accent,background:f.accent+"15"}}>{f.name[0]}</div>
               <div><h4 className="text-xl font-semibold text-white">{f.name}</h4><p className="text-xs text-slate-400">{f.role}</p><p className="mt-1 font-mono text-[10px] text-slate-500">{s?.hostname??"Awaiting observation"} · {s?.platform??"unknown"}</p></div>
             </div>
-            <div className="text-right"><span className={`mc-pill ${tones[h]??tones.unknown}`}>{h==="ok"?"Ready":statLabel(h)}</span><p suppressHydrationWarning className="mt-2 text-[10px] text-slate-500">{age(s?.collectedAt,now)}</p></div>
+            <div className="text-right"><span className={`mc-pill ${tones[state.availability==="fresh"?"ok":state.availability]??tones.unknown}`}>{state.headline}</span><p suppressHydrationWarning className="mt-2 text-[10px] text-slate-500">{age(s?.collectedAt,now)}</p></div>
           </div>
           <div className="mt-5 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
-            <p className="text-[10px] uppercase tracking-wider text-slate-400">{current?"Current work":"Last known / unverified"}</p>
-            <p className="mt-1 text-sm font-medium text-slate-100">{running.length?running.map(j=>j.name).join(" · "):(current?(s?.task??"No scheduled job running"):"Waiting for fresh data")}</p>
+            <p className="text-[10px] uppercase tracking-wider text-slate-400">{current?"Current work":(state.availability==="stale"?"Last known (stale)":"Data unavailable")}</p>
+            <p className="mt-1 text-sm font-medium text-slate-100">{state.detail}</p>
             {running.length>0&&<p className="mt-1 text-xs text-sky-300">{running.length} active · {running.map(j=>elapsed(j.activeDurationMs)).join(" / ")}</p>}
             <div className="mt-3 grid grid-cols-2 gap-3 border-t border-slate-800 pt-3">
               <div><p className="text-[10px] uppercase text-slate-500">Next scheduled</p><p className="mt-1 text-xs text-slate-200">{upcoming?.name??"—"}</p><p className="font-mono text-[10px] text-slate-400">{clock(upcoming?.nextRunAt)} UK</p></div>
-              <div><p className="text-[10px] uppercase text-slate-500">Last completed run</p><p className="mt-1 text-xs text-slate-200">{lastRun?.name??"—"}</p><p className={`text-[11px] ${errorStatus(lastRun?.status)?"text-rose-300":"text-slate-400"}`}>{statLabel(lastRun?.status)} · {elapsed(lastRun?.lastDurationMs)}</p></div>
+              <div><p className="text-[10px] uppercase text-slate-500">Last completed run</p><p className="mt-1 text-xs text-slate-200">{lastRun?.name??"—"}</p><p className={`text-[11px] ${errorStatus(lastRun?.status)?"text-rose-300":"text-slate-400"}`}>{statLabel(lastRun?.status)} · {elapsed(lastRun?.lastDurationMs)}{lastRun?.lastRunAt?` · ${clock(lastRun.lastRunAt)} UK`:""}</p></div>
             </div>
           </div>
           <div className="mt-4 grid grid-cols-3 gap-2">
@@ -163,7 +167,7 @@ export function SnapshotPanel({initialSnapshots}:{initialSnapshots:SnapshotRecor
           </div>
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
             <div><p className="text-[10px] uppercase tracking-wider text-slate-500">CPU trend</p><Sparkline points={history} accent={f.accent}/></div>
-            <div className="text-right text-xs text-slate-400"><p>Gateway: {s?.gateway?.status??"unknown"}</p><p>Token/cost: {s?.tokens?.totalTokens??"not collected"}</p></div>
+            <div className="text-right text-xs text-slate-400"><p>Gateway: {state.gateway}</p><p>Token/cost: {s?.tokens?.totalTokens??"not collected"}</p></div>
           </div>
           <div className="mt-4 rounded-lg border border-slate-800 px-3 py-2 text-xs text-slate-400">{sampled?<>Recent log sample · {sampled.count} lines · <span className={errors?"text-rose-300":"text-slate-400"}>{errors} errors</span> · <span className={warns?"text-amber-300":"text-slate-400"}>{warns} warnings</span></>:"Recent log sample unavailable"}</div>
           {s?.errorReason&&<p className="mt-3 rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-300">{s.errorReason}</p>}

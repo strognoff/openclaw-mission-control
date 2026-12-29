@@ -11,7 +11,7 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import type { Metadata } from "next";
-import { getAgent, liveStreamUrl } from "@/lib/api.server";
+import { getAgent, listAgentSnapshots, liveStreamUrl } from "@/lib/api.server";
 import { readOwnerSession } from "@/lib/owner-session";
 import {
   durationHuman,
@@ -49,6 +49,11 @@ export default async function AgentDetailPage({
   if (!data) notFound();
 
   const { agent, events, runs } = data;
+  // Real stored observations for this agent — the same records the fleet
+  // panel reads. They are what the detail view derives its live state
+  // from, so the hero can say "running / idle / stale / unavailable"
+  // instead of repeating the cached status column.
+  const snapshots = await listAgentSnapshots(agent.id, 60).catch(() => []);
   const lastRun = runs[0] ?? null;
   const lastRunSummary = lastRun
     ? {
@@ -64,6 +69,9 @@ export default async function AgentDetailPage({
     <LiveStreamProvider
       initialAgents={[agent]}
       initialEvents={events}
+      initialSnapshots={snapshots}
+      snapshotAgentId={agent.id}
+      initialNow={Date.now()}
       streamUrl={liveStreamUrl()}
     >
       <div className="space-y-8">

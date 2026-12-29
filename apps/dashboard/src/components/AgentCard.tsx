@@ -1,9 +1,17 @@
+"use client";
+
 /**
  * AgentCard — compact card showing one agent's live state.
  *
- * Server-rendered. Real-time updates come from the page-level SSE feed
- * which patches the parent. We keep this as a presentational component so
- * the live updates can swap the React tree.
+ * The state shown here is *derived* from the newest stored collector
+ * observation (see @/lib/live-state): running / idle / stale /
+ * unavailable, plus the real last-run timestamp.
+ *
+ * The previous version read `agent.currentStatus`, which is a single
+ * point-in-time column written on ingest. It therefore froze at whatever
+ * the collector saw last and could not say "nothing is running" as
+ * opposed to "we have no idea". That distinction is preserved here:
+ * "no running jobs" and "data unavailable" are different words.
  */
 
 import Link from "next/link";
@@ -12,8 +20,9 @@ import { ClientTime } from "@/components/ClientTime";
 import {
   durationHuman,
   isOnlineStatus,
-  statusColors,
 } from "@/lib/format";
+import { ACTIVITY_TONES, GATEWAY_TONES } from "@/lib/live-state";
+import { useLiveAgentState } from "@/components/LiveStreamProvider";
 import {
   ArrowRightIcon,
   ChipIcon,
@@ -29,23 +38,18 @@ interface AgentCardProps {
 }
 
 export function AgentCard({ agent, livePulse }: AgentCardProps) {
-  const colors = statusColors(agent.currentStatus);
+  const state = useLiveAgentState(agent.id);
+  const tone = state
+    ? ACTIVITY_TONES[state.activity]
+    : ACTIVITY_TONES.unavailable;
+  const gateway = state ? GATEWAY_TONES[state.gateway] : GATEWAY_TONES.unknown;
   const online = isOnlineStatus(agent.currentStatus);
-  // Estimate run duration from the time since the agent's last activity.
-  const lastSeenMs = new Date(agent.lastSeen).getTime() - new Date(agent.updatedAt).getTime();
-  const runningFor = lastSeenMs > 0 ? durationHuman(lastSeenMs) : "—";
+  const running = state?.runningJobs ?? [];
 
-  const statusIcon = (() => {
-    switch (agent.currentStatus) {
-      case "WORKING":
-      case "THINKING":
-      case "TOOL":
-      case "WAITING":
-        return <WorkingIcon className="h-3.5 w-3.5" />;
-      default:
-        return null;
-    }
-  })();
+  const statusIcon =
+    state?.activity === "running" ? (
+      <WorkingIcon className="h-3.5 w-3.5" />
+    ) : null;
 
   return (
     <Link
@@ -70,18 +74,25 @@ export function AgentCard({ agent, livePulse }: AgentCardProps) {
           </p>
         </div>
         <span
-          className={`mc-pill ${colors.bg} ${colors.text} ${colors.ring}`}
+          className={`mc-pill ${tone.bg} ${tone.text} ${tone.ring}`}
+          title={state?.detail ?? "No observation received for this agent"}
         >
           {statusIcon}
           <span
-            className={`h-1.5 w-1.5 rounded-full ${colors.dot} ${
-              online && livePulse ? "fox-blink" : ""
+            className={`h-1.5 w-1.5 rounded-full ${tone.dot} ${
+              state?.activity === "running" ? "fox-blink" : ""
             }`}
             aria-hidden
           />
-          {agent.currentStatus}
+          {state?.headline ?? "Unavailable"}
         </span>
       </div>
+
+      {/* One sentence of real state: what the agent was doing when it was
+          last observed, and how old that observation is. */}
+      <p className="mt-3 text-xs leading-relaxed text-ink-300">
+        {state?.detail ?? "No observation received for this agent — data unavailable."}
+      </p>
 
       <dl className="mt-4 grid grid-cols-2 gap-x-3 gap-y-3 text-xs">
         <Metric
@@ -109,23 +120,61 @@ export function AgentCard({ agent, livePulse }: AgentCardProps) {
           value={<span className="text-ink-200"><ClientTime iso={agent.lastHeartbeat} /></span>}
         />
         <Metric
-          label="Task"
+          label="Gateway"
           value={
-            <span className="truncate text-ink-200" title={agent.currentTask ?? ""}>
-              {agent.currentTask ?? "—"}
+            <span className={`inline-flex items-center gap-1.5 ${gateway.text}`}>
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${gateway.dot}`}
+                aria-hidden
+              />
+              {state?.gateway ?? "unknown"}
             </span>
           }
         />
       </dl>
 
+      {/* Real scheduled-job picture: which jobs are running, and the real
+          timestamp of the last completed run. */}
+      <div className="mt-4 space-y-1.5 border-t border-ink-800/60 pt-3">
+        <p className="text-[11px] text-ink-500">
+          {running.length > 0
+            ? `Running: ${running.map((j) => j.name).join(" · ")}`
+            : state?.availability === "fresh"
+              ? "No scheduled job running."
+              : state?.availability === "stale"
+                ? "Last known state is stale — not a current job list."
+                : "Job list unavailable — no observation received."}
+        </p>
+        {state?.lastRun ? (
+          <p className="text-[11px] text-ink-500">
+            Last run:{" "}
+            <span className="text-ink-200">{state.lastRun.name}</span>
+            {" · "}
+            <ClientTime iso={state.lastRun.at} />
+            {state.lastRun.durationMs !== null
+              ? ` · ${durationHuman(state.lastRun.durationMs)}`
+              : ""}
+          </p>
+        ) : (
+          <p className="text-[11px] text-ink-600">
+            No completed run observed yet.
+          </p>
+        )}
+      </div>
+
       <div className="mt-4 flex items-center justify-between border-t border-ink-800/60 pt-3">
         <span className="text-[11px] text-ink-500">
-          {agent.currentTool ?? agent.currentActivity ?? (
-            <span className="text-ink-600">idle</span>
+          {state?.lastObservedAt ? (
+            <>
+              Last observed{" "}
+              <ClientTime iso={state.lastObservedAt} />
+            </>
+          ) : (
+            <span className="text-ink-600">never observed</span>
           )}
         </span>
         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-400 transition-colors group-hover:text-indigo-300">
-          running {runningFor}
+          open detail
           <ArrowRightIcon className="h-3 w-3 transition-transform group-hover:translate-x-0.5" />
         </span>
       </div>
