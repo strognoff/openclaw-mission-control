@@ -31,7 +31,7 @@ describe("pushSnapshot", () => {
   it("POSTs the snapshot to the ingest endpoint with the admin bearer", async () => {
     const fetchImpl = vi.fn(async () => new Response("{}", { status: 202 }));
     const result = await pushSnapshot({
-      apiBase: "http://127.0.0.1:8788/v1/agents",
+      apiBase: "http://127.0.0.1:8794/v1/agents",
       adminKey: "secret-key",
       snapshot: SNAPSHOT,
       timeoutMs: 1000,
@@ -42,7 +42,7 @@ describe("pushSnapshot", () => {
     expect(result.status).toBe(202);
 
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("http://127.0.0.1:8788/v1/agents/snapshots");
+    expect(url).toBe("http://127.0.0.1:8794/v1/agents/snapshots");
     expect(init.method).toBe("POST");
     expect((init.headers as Record<string, string>).authorization).toBe(
       "Bearer secret-key",
@@ -58,7 +58,7 @@ describe("pushSnapshot", () => {
         new Response("internal detail: token=abc", { status: 500 }),
     );
     const result = await pushSnapshot({
-      apiBase: "http://127.0.0.1:8788/v1/agents",
+      apiBase: "http://127.0.0.1:8794/v1/agents",
       adminKey: "secret-key",
       snapshot: SNAPSHOT,
       timeoutMs: 1000,
@@ -73,10 +73,10 @@ describe("pushSnapshot", () => {
 
   it("reports a network failure", async () => {
     const fetchImpl = vi.fn(async () => {
-      throw new Error("ECONNREFUSED 127.0.0.1:8788");
+      throw new Error("ECONNREFUSED 127.0.0.1:8794");
     });
     const result = await pushSnapshot({
-      apiBase: "http://127.0.0.1:8788/v1/agents",
+      apiBase: "http://127.0.0.1:8794/v1/agents",
       adminKey: "secret-key",
       snapshot: SNAPSHOT,
       timeoutMs: 1000,
@@ -93,7 +93,7 @@ describe("pushSnapshot", () => {
       throw new Error("failed for Bearer secret-key");
     });
     const result = await pushSnapshot({
-      apiBase: "http://127.0.0.1:8788/v1/agents",
+      apiBase: "http://127.0.0.1:8794/v1/agents",
       adminKey: "secret-key",
       snapshot: SNAPSHOT,
       timeoutMs: 1000,

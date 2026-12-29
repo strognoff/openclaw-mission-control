@@ -127,7 +127,7 @@ export function buildUpstreamUrl(
 
 /** Normalise the API base URL so it never carries the API prefix twice. */
 export function normaliseApiBase(raw: string | undefined): string {
-  const base = (raw ?? "").trim() || "http://127.0.0.1:8788";
+  const base = (raw ?? "").trim() || "http://127.0.0.1:8794";
   const url = new URL(base);
   if (url.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(url.hostname) || url.username || url.password || url.search || url.hash || !["", "/", "/v1/agents", "/v1/agents/"].includes(url.pathname)) {
     throw new Error("dashboard API must be the private loopback endpoint");

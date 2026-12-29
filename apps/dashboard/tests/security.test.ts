@@ -29,7 +29,7 @@ import * as sseRoute from "@/app/api/v1/agents/events/stream/route";
 
 const OWNER_TOKEN = "test-owner-token-fixture-0123456789";
 const ADMIN_KEY = "test-admin-key-fixture-0123456789";
-const API_BASE = "http://127.0.0.1:8788";
+const API_BASE = "http://127.0.0.1:8794";
 
 type FakeRequest = {
   method: string;
@@ -300,13 +300,13 @@ describe("2. proxy GET and SSE", () => {
   });
 
   it("normalises an API base that already carries the /v1/agents suffix", () => {
-    expect(normaliseApiBase("http://127.0.0.1:8788/v1/agents")).toBe(
-      "http://127.0.0.1:8788"
+    expect(normaliseApiBase("http://127.0.0.1:8794/v1/agents")).toBe(
+      "http://127.0.0.1:8794"
     );
-    expect(normaliseApiBase("http://127.0.0.1:8788/")).toBe(
-      "http://127.0.0.1:8788"
+    expect(normaliseApiBase("http://127.0.0.1:8794/")).toBe(
+      "http://127.0.0.1:8794"
     );
-    expect(normaliseApiBase(undefined)).toBe("http://127.0.0.1:8788");
+    expect(normaliseApiBase(undefined)).toBe("http://127.0.0.1:8794");
   });
 });
 

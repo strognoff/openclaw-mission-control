@@ -1,0 +1,34 @@
+[Unit]
+Description=Mission Control V2 private SQLite API
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=menuboard-mc-v2-api
+UMask=0077
+WorkingDirectory=/opt/menuboard-mc-v2
+Environment=MC_HOST=127.0.0.1
+Environment=MC_PORT=8794
+Environment=MC_DATABASE_URL=file:/var/lib/menuboard-mc-v2-api/mission-control.db
+LoadCredential=api-key:/etc/menuboard-mc-v2/credentials/api-key
+ExecStartPre=/opt/menuboard-mc-v2/ops/v2/init-db.sh
+ExecStart=/opt/menuboard-mc-v2/ops/v2/run-api.sh
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=512M
+CPUQuota=25%
+
+[Install]
+WantedBy=multi-user.target

@@ -62,7 +62,7 @@ const DEFAULTS: Omit<CollectorConfig, "configPath"> = {
   hosts: [],
   agentId: "quinn-local",
   name: "Quinn",
-  apiBase: "http://127.0.0.1:8788/v1/agents",
+  apiBase: "http://127.0.0.1:8794/v1/agents",
   adminKeyEnv: "MC_COLLECTOR_ADMIN_KEY",
   adminKeyFile: null,
   intervalSeconds: 60,
@@ -211,7 +211,7 @@ export function parseConfig(raw: unknown, configPath: string): CollectorConfig {
     configPath,
   };
 
-  if (config.apiBase !== "http://127.0.0.1:8788/v1/agents") throw new ConfigError("apiBase must be an http loopback URL for V2");
+  if (config.apiBase !== "http://127.0.0.1:8794/v1/agents") throw new ConfigError("apiBase must be an http loopback URL for V2");
   if (config.healthHost !== "127.0.0.1" || config.healthPort !== 8793) throw new ConfigError("health must bind V2 loopback port 8793");
   return config;
 }

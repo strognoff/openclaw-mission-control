@@ -3,7 +3,7 @@
   "name": "Quinn",
 
   "//": "The API base, including the /v1/agents suffix. Loopback in production.",
-  "apiBase": "http://127.0.0.1:8788/v1/agents",
+  "apiBase": "http://127.0.0.1:8794/v1/agents",
 
   "//": "The admin key is NEVER in this file. It comes from the env var below, or from a 0600 key file.",
   "adminKeyEnv": "MC_COLLECTOR_ADMIN_KEY",
