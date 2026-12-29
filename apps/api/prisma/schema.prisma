@@ -32,6 +32,7 @@ model Agent {
   apiKeys  ApiKey[]
   events   Event[]
   runs     Run[]
+  snapshots Snapshot[]
 
   @@index([lastHeartbeat])
   @@index([currentStatus])
@@ -71,6 +72,38 @@ model Run {
 
   @@index([agentId, startedAt])
   @@index([status])
+}
+
+// A bounded, read-only observation of one agent host, produced by the
+// pull collector. One row per collection. The compound unique on
+// (agentId, collectedAt) makes re-pushing the same snapshot idempotent,
+// which is what keeps the collector safe to retry.
+model Snapshot {
+  id               String   @id @default(cuid())
+  agentId          String
+  agent            Agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  collectedAt      DateTime
+  health           String   @default("unknown")
+  origin           String   @default("local")
+  status           String   @default("UNKNOWN")
+  name             String
+  hostname         String
+  platform         String
+  openclawVersion  String?
+  task             String?
+  activity         String?
+  tool             String?
+  jobs             String   @default("[]") // JSON-encoded JobSummary[]
+  gateway          String?  // JSON-encoded GatewaySummary
+  resources        String?  // JSON-encoded ResourceSummary
+  tokens           String?  // JSON-encoded TokenSummary
+  logs             String   @default("[]") // JSON-encoded LogSummary[]
+  errorReason      String?
+  createdAt        DateTime @default(now())
+
+  @@unique([agentId, collectedAt])
+  @@index([agentId, collectedAt])
+  @@index([collectedAt])
 }
 
 model Event {

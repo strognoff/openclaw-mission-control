@@ -82,6 +82,7 @@ export function LiveStreamProvider({
         "agent_added",
         "agent_updated",
         "agent_removed",
+        "snapshot_updated",
       ] as const) {
         es.addEventListener(evt, (ev) => {
           try {
@@ -106,7 +107,13 @@ export function LiveStreamProvider({
     }
 
     function handleMessage(msg: SseMessage) {
-      if (msg.type === "event_added") {
+      if (msg.type === "snapshot_updated") {
+        // The snapshot panel is a separate client component; tell it to
+        // re-read the latest snapshot instead of pushing rows over SSE.
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new Event("mc:snapshot"));
+        }
+      } else if (msg.type === "event_added") {
         setEvents((prev) => [msg.event, ...prev].slice(0, MAX_EVENTS));
       } else if (msg.type === "agent_added" || msg.type === "agent_updated") {
         setAgents((prev) => {

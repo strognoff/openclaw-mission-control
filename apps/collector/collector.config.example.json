@@ -1,0 +1,34 @@
+{
+  "agentId": "quinn-local",
+  "name": "Quinn",
+
+  "//": "The API base, including the /v1/agents suffix. Loopback in production.",
+  "apiBase": "http://127.0.0.1:8788/v1/agents",
+
+  "//": "The admin key is NEVER in this file. It comes from the env var below, or from a 0600 key file.",
+  "adminKeyEnv": "MC_COLLECTOR_ADMIN_KEY",
+  "adminKeyFile": null,
+
+  "//": "Poll cadence. The effective interval is intervalSeconds + random jitter.",
+  "intervalSeconds": 60,
+  "jitterMs": 15000,
+
+  "//": "A poll that takes longer than this is abandoned, not waited on.",
+  "timeoutMs": 20000,
+
+  "//": "A snapshot older than this is reported as stale rather than ok.",
+  "staleAfterMs": 180000,
+
+  "//": "Where the OpenClaw day logs live. Only the tail is read, and only fingerprints leave the host.",
+  "logDir": "~/.openclaw/logs",
+
+  "//": "The OpenClaw CLI used to read scheduled jobs and gateway health.",
+  "openclawBin": "openclaw",
+
+  "//": "Loopback health endpoint for the collector itself.",
+  "healthHost": "127.0.0.1",
+  "healthPort": 8791,
+
+  "//": "Timeout for a single push to the API.",
+  "pushTimeoutMs": 10000
+}

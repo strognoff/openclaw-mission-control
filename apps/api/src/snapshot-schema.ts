@@ -1,0 +1,95 @@
+/**
+ * OpenClaw Mission Control — API snapshot schema.
+ *
+ * The wire contract for the pull collector. This mirrors the
+ * `AgentSnapshot` type in `@openclaw-mc/shared/snapshot` exactly: zod
+ * strips unknown keys, so a collector that invents extra fields cannot
+ * get them stored.
+ *
+ * `snapshot-schema.test.ts` asserts the mirror holds by round-tripping a
+ * typed `AgentSnapshot` through this schema.
+ */
+
+import { z } from "zod";
+import { AGENT_STATUSES } from "@openclaw-mc/shared";
+
+/** Maximum snapshots accepted in one ingest call. */
+export const MAX_SNAPSHOT_BATCH = 20;
+
+const nullableNumber = z.number().finite().nullable();
+const nullableIso = z.string().datetime().nullable();
+
+export const snapshotHealthSchema = z.enum(["ok", "stale", "unreachable", "unknown"]);
+export const snapshotOriginSchema = z.enum(["local", "remote"]);
+
+export const jobSummarySchema = z.object({
+  id: z.string().min(1).max(128),
+  name: z.string().max(200),
+  enabled: z.boolean(),
+  status: z.string().max(64).nullable(),
+  running: z.boolean(),
+  lastRunAt: nullableIso,
+  nextRunAt: nullableIso,
+  lastDurationMs: nullableNumber,
+  errorReason: z.string().max(200).nullable(),
+});
+
+export const gatewaySummarySchema = z.object({
+  status: z.string().max(64).nullable(),
+  lastSuccessAt: nullableIso,
+  version: z.string().max(64).nullable(),
+  uptimeSeconds: nullableNumber,
+});
+
+export const resourceSummarySchema = z.object({
+  cpuPercent: nullableNumber,
+  load1: nullableNumber,
+  load5: nullableNumber,
+  load15: nullableNumber,
+  ramUsedBytes: nullableNumber,
+  ramTotalBytes: nullableNumber,
+  diskUsedBytes: nullableNumber,
+  diskTotalBytes: nullableNumber,
+});
+
+export const tokenSummarySchema = z.object({
+  totalTokens: nullableNumber,
+  costUsd: nullableNumber,
+  source: z.enum(["reported", "unavailable"]),
+});
+
+export const logSummarySchema = z.object({
+  level: z.string().min(1).max(16),
+  category: z.string().min(1).max(32),
+  count: z.number().int().min(0),
+  firstAt: nullableIso,
+  lastAt: nullableIso,
+  fingerprint: z.string().min(1).max(64),
+});
+
+export const snapshotSchema = z.object({
+  agentId: z.string().min(1).max(128),
+  name: z.string().min(1).max(120),
+  hostname: z.string().min(1).max(256),
+  platform: z.string().min(1).max(64),
+  openclawVersion: z.string().max(64).nullable(),
+  status: z.enum(AGENT_STATUSES as readonly [string, ...string[]]),
+  task: z.string().max(200).nullable(),
+  activity: z.string().max(200).nullable(),
+  tool: z.string().max(64).nullable(),
+  jobs: z.array(jobSummarySchema).max(200),
+  gateway: gatewaySummarySchema.nullable(),
+  resources: resourceSummarySchema.nullable(),
+  tokens: tokenSummarySchema.nullable(),
+  logs: z.array(logSummarySchema).max(100),
+  collectedAt: z.string().datetime(),
+  health: snapshotHealthSchema,
+  origin: snapshotOriginSchema,
+  errorReason: z.string().max(200).nullable(),
+});
+
+export const snapshotBatchSchema = z.object({
+  snapshots: z.array(snapshotSchema).max(MAX_SNAPSHOT_BATCH),
+});
+
+export type SnapshotInput = z.infer<typeof snapshotSchema>;

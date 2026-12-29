@@ -11,7 +11,7 @@
  */
 
 import type { Event, Agent } from "@prisma/client";
-import type { SseMessage } from "@openclaw-mc/shared";
+import type { SseMessage, SnapshotUpdatedMessage } from "@openclaw-mc/shared";
 
 export interface SseSubscriber {
   id: number;
@@ -128,4 +128,12 @@ export function publishEventAdded(broker: SseBroker, event: Event): void {
 
 export function publishAgentRemoved(broker: SseBroker, agentId: string): void {
   broker.publish({ type: "agent_removed", agentId });
+}
+
+/** Publish a collector snapshot so open dashboards refresh immediately. */
+export function publishSnapshotUpdated(
+  broker: SseBroker,
+  snapshot: SnapshotUpdatedMessage,
+): void {
+  broker.publish({ type: "snapshot_updated", snapshot });
 }

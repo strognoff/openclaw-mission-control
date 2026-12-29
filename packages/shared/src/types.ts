@@ -10,6 +10,8 @@
  * Validation lives in the API package; the plugin only depends on the shapes here.
  */
 
+import type { SnapshotUpdatedMessage } from "./snapshot.js";
+
 // ──────────────────────────────────────────────────────────────────────────────
 // Spec event types
 // ──────────────────────────────────────────────────────────────────────────────
@@ -56,6 +58,13 @@ export const AGENT_STATUSES = [
   "COMPLETE",
   "ERROR",
   "OFFLINE",
+  /**
+   * The collector could not classify the agent. Distinct from OFFLINE
+   * (which means "we heard nothing" and from IDLE (which means "alive and
+   * doing nothing"). Snapshots use this when a source reports a status
+   * outside the known set or when freshness has lapsed.
+   */
+  "UNKNOWN",
 ] as const;
 
 export type AgentStatus = (typeof AGENT_STATUSES)[number];
@@ -241,6 +250,7 @@ export type SseMessage =
   | { type: "agent_removed"; agentId: string }
   | { type: "agent_updated"; agent: Agent }
   | { type: "event_added"; event: Event }
+  | { type: "snapshot_updated"; snapshot: SnapshotUpdatedMessage }
   | { type: "ping"; t: number };
 
 // ──────────────────────────────────────────────────────────────────────────────

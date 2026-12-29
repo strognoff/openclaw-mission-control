@@ -1,0 +1,33 @@
+{
+  "name": "@openclaw-mc/collector",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "lint": "ESLINT_USE_FLAT_CONFIG=false eslint src test --ext .ts"
+  },
+  "dependencies": {
+    "@openclaw-mc/shared": "*"
+  },
+  "devDependencies": {
+    "@openclaw-mc/eslint-config": "*",
+    "@types/node": "^20.11.0",
+    "typescript": "^5.4.5",
+    "vitest": "^1.6.0"
+  }
+}

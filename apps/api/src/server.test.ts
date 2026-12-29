@@ -651,3 +651,202 @@ describe("retention", () => {
     expect(runs).toBe(1);
   });
 });
+/* ────────────────────────────────────────────────────────────────────────── */
+
+describe("snapshot ingest (pull collector)", () => {
+  const SNAPSHOT = {
+    agentId: "quinn-local",
+    name: "Quinn",
+    hostname: "vps-quinn",
+    platform: "linux/x64",
+    openclawVersion: "2026.12.29",
+    status: "IDLE",
+    task: null,
+    activity: null,
+    tool: null,
+    jobs: [
+      {
+        id: "job-1",
+        name: "Watcher",
+        enabled: true,
+        status: "ok",
+        running: false,
+        lastRunAt: "2026-12-29T16:00:00.000Z",
+        nextRunAt: "2026-12-29T16:05:00.000Z",
+        lastDurationMs: 120,
+        errorReason: null,
+      },
+    ],
+    gateway: {
+      status: "running",
+      lastSuccessAt: "2026-12-29T16:04:00.000Z",
+      version: "2026.12.29",
+      uptimeSeconds: 3600,
+    },
+    resources: {
+      cpuPercent: 4.2,
+      load1: 0.3,
+      load5: 0.4,
+      load15: 0.5,
+      ramUsedBytes: 1000000000,
+      ramTotalBytes: 2000000000,
+      diskUsedBytes: 3000000000,
+      diskTotalBytes: 4000000000,
+    },
+    tokens: { totalTokens: null, costUsd: null, source: "unavailable" },
+    logs: [
+      {
+        level: "ERROR",
+        category: "auth",
+        count: 2,
+        firstAt: "2026-12-29T15:00:00.000Z",
+        lastAt: "2026-12-29T15:30:00.000Z",
+        fingerprint: "abc123def456",
+      },
+    ],
+    collectedAt: "2026-12-29T16:05:00.000Z",
+    health: "ok",
+    origin: "local",
+    errorReason: null,
+  };
+
+  it("rejects snapshot ingest without a bearer token", async () => {
+    const res = await app.app.inject({
+      method: "POST",
+      url: "/v1/agents/snapshots",
+      payload: { snapshots: [SNAPSHOT] },
+    });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it("rejects snapshot ingest with an agent token (admin only)", async () => {
+    const { apiKey } = await mintAgentKey("bot-snap");
+    const res = await app.app.inject({
+      method: "POST",
+      url: "/v1/agents/snapshots",
+      headers: { authorization: `Bearer ${apiKey}` },
+      payload: { snapshots: [SNAPSHOT] },
+    });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it("accepts a snapshot and creates the agent row", async () => {
+    const res = await app.app.inject({
+      method: "POST",
+      url: "/v1/agents/snapshots",
+      headers: { authorization: `Bearer ${ADMIN_KEY}` },
+      payload: { snapshots: [SNAPSHOT] },
+    });
+    expect(res.statusCode).toBe(202);
+    expect(res.json()).toMatchObject({ accepted: 1, duplicates: 0 });
+
+    const { getPrisma } = await import("./db.js");
+    const agent = await getPrisma().agent.findUnique({ where: { id: "quinn-local" } });
+    expect(agent).toBeTruthy();
+    expect(agent!.currentStatus).toBe("IDLE");
+    const rows = await getPrisma().snapshot.count({ where: { agentId: "quinn-local" } });
+    expect(rows).toBe(1);
+  });
+
+  it("is idempotent — re-pushing the same snapshot creates no duplicate row", async () => {
+    const payload = { snapshots: [SNAPSHOT] };
+    const headers = { authorization: `Bearer ${ADMIN_KEY}` };
+    const first = await app.app.inject({
+      method: "POST",
+      url: "/v1/agents/snapshots",
+      headers,
+      payload,
+    });
+    expect(first.json().accepted).toBe(1);
+
+    const second = await app.app.inject({
+      method: "POST",
+      url: "/v1/agents/snapshots",
+      headers,
+      payload,
+    });
+    expect(second.statusCode).toBe(202);
+    expect(second.json()).toMatchObject({ accepted: 0, duplicates: 1 });
+
+    const { getPrisma } = await import("./db.js");
+    const rows = await getPrisma().snapshot.count({ where: { agentId: "quinn-local" } });
+    expect(rows).toBe(1);
+  });
+
+  it("drops unknown fields on ingest", async () => {
+    const res = await app.app.inject({
+      method: "POST",
+      url: "/v1/agents/snapshots",
+      headers: { authorization: `Bearer ${ADMIN_KEY}` },
+      payload: { snapshots: [{ ...SNAPSHOT, secret: "leak-me" }] },
+    });
+    expect(res.statusCode).toBe(202);
+
+    const read = await app.app.inject({
+      method: "GET",
+      url: "/v1/agents/snapshots",
+      headers: { authorization: `Bearer ${ADMIN_KEY}` },
+    });
+    expect(read.statusCode).toBe(200);
+    const stored = read.json().snapshots[0];
+    expect(stored).not.toHaveProperty("secret");
+    expect(Array.isArray(stored.jobs)).toBe(true);
+    expect(Array.isArray(stored.logs)).toBe(true);
+    expect(stored.gateway.status).toBe("running");
+  });
+
+  it("rejects a malformed snapshot", async () => {
+    const { collectedAt, ...noStamp } = SNAPSHOT;
+    void collectedAt;
+    const res = await app.app.inject({
+      method: "POST",
+      url: "/v1/agents/snapshots",
+      headers: { authorization: `Bearer ${ADMIN_KEY}` },
+      payload: { snapshots: [noStamp] },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it("returns a per-agent time series oldest-first", async () => {
+    const headers = { authorization: `Bearer ${ADMIN_KEY}` };
+    for (const stamp of ["2026-12-29T16:10:00.000Z", "2026-12-29T16:05:00.000Z"]) {
+      await app.app.inject({
+        method: "POST",
+        url: "/v1/agents/snapshots",
+        headers,
+        payload: { snapshots: [{ ...SNAPSHOT, collectedAt: stamp }] },
+      });
+    }
+    const res = await app.app.inject({
+      method: "GET",
+      url: "/v1/agents/quinn-local/snapshots",
+      headers,
+    });
+    expect(res.statusCode).toBe(200);
+    const stamps = res.json().snapshots.map((s: any) => s.collectedAt);
+    expect(stamps).toEqual(["2026-12-29T16:05:00.000Z", "2026-12-29T16:10:00.000Z"]);
+  });
+
+  it("publishes snapshot_updated on the SSE broker", async () => {
+    const captured: string[] = [];
+    app.broker.subscribe({
+      id: -2,
+      write: async (chunk: string) => {
+        captured.push(chunk);
+      },
+      close: async () => {},
+    });
+
+    await app.app.inject({
+      method: "POST",
+      url: "/v1/agents/snapshots",
+      headers: { authorization: `Bearer ${ADMIN_KEY}` },
+      payload: { snapshots: [{ ...SNAPSHOT, collectedAt: "2026-12-29T16:20:00.000Z" }] },
+    });
+
+    await new Promise((r) => setTimeout(r, 100));
+    const all = captured.join("");
+    expect(all).toContain("event: snapshot_updated");
+    expect(all).toContain("quinn-local");
+  });
+});

@@ -1,0 +1,48 @@
+# Mission Control API — Tailscale-only access.
+#
+# PASTE INSIDE the `server { server_name api.menuboard.online ... }` block
+# of /etc/nginx/sites-available/menuboard-scraper, replacing the existing
+# `location ^~ /v1/agents { ... }` block.
+#
+# Why this exists: /v1/agents was readable by anyone on the internet.
+# The API itself requires a bearer token, but the read routes are the
+# ones that must not even be reachable from outside the tailnet.
+#
+# The collector and the dashboard both reach the API on 127.0.0.1:8788
+# directly, so restricting the public vhost does not affect them.
+#
+# ROLLBACK: restore the previous `location ^~ /v1/agents { ... }` block
+# and `sudo nginx -t && sudo systemctl reload nginx`.
+
+    location ^~ /v1/agents {
+        # Tailscale peers only.
+        allow 100.64.0.0/10;
+        deny  all;
+
+        # CORS preflight — short-circuit OPTIONS, don't proxy to the API.
+        if ($request_method = OPTIONS) {
+            add_header Access-Control-Allow-Origin "https://menuboard.online" always;
+            add_header Access-Control-Allow-Methods "GET, POST, DELETE, OPTIONS" always;
+            add_header Access-Control-Allow-Headers "Authorization, Content-Type" always;
+            add_header Access-Control-Max-Age 86400;
+            add_header Content-Length 0;
+            add_header Content-Type "text/plain";
+            return 204;
+        }
+
+        proxy_pass http://127.0.0.1:8788;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Access-Control-Allow-Origin "https://menuboard.online" always;
+        add_header Access-Control-Allow-Methods "GET, POST, DELETE, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "Authorization, Content-Type" always;
+    }

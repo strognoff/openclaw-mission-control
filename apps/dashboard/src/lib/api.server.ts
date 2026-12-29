@@ -10,7 +10,7 @@
  */
 
 import "server-only";
-import type { Agent, Event, Run } from "@openclaw-mc/shared";
+import type { Agent, Event, Run, SnapshotRecord } from "@openclaw-mc/shared";
 
 export interface ApiConfig {
   url: string;
@@ -66,6 +66,29 @@ export async function listRecentEvents(limit = 30): Promise<{ events: Event[] }>
   return call(`/v1/agents/events/recent?limit=${limit}`);
 }
 
+/**
+ * Latest collector snapshots, newest first.
+ *
+ * The collector replaces the picture wholesale on every poll, so the
+ * newest snapshot per agent is the current state; older rows are only
+ * useful as a time series.
+ */
+export async function listSnapshots(limit = 50): Promise<SnapshotRecord[]> {
+  const r = await call<{ snapshots: SnapshotRecord[] }>(`/snapshots?limit=${limit}`);
+  return r.snapshots;
+}
+
+/** Time series for one agent, oldest first. */
+export async function listAgentSnapshots(
+  agentId: string,
+  limit = 60,
+): Promise<SnapshotRecord[]> {
+  const r = await call<{ snapshots: SnapshotRecord[] }>(
+    `/${encodeURIComponent(agentId)}/snapshots?limit=${limit}`,
+  );
+  return r.snapshots;
+}
+
 export async function listKeys(): Promise<{
   keys: Array<{
     id: string;
@@ -83,25 +106,16 @@ export async function listKeys(): Promise<{
 /**
  * Build the SSE URL the browser EventSource will subscribe to.
  *
- * IMPORTANT: the dashboard page is served over HTTPS at menuboard.online.
- * Browser EventSource connections from an HTTPS page to an HTTP URL are
- * blocked by the mixed-content security policy, so the SSE URL MUST be
- * the public HTTPS one. NEXT_PUBLIC_MC_API_URL is inlined at build time
- * by Next.js and is the browser-safe value; MC_API_URL is server-only
- * (localhost) and only useful for SSR fetches via `getApiConfig()`.
+ * The browser cannot set an Authorization header on an EventSource, and
+ * putting the admin key in the query string leaked it into browser history
+ * and server access logs. The stream now goes through the same-origin
+ * Next.js proxy, which attaches the server-only key server-side.
+ *
+ * `NEXT_PUBLIC_MC_API_PROXY` is inlined at build time; it is a path, not a
+ * credential.
  */
 export function liveStreamUrl(): string {
-  const url = (
-    process.env.NEXT_PUBLIC_MC_API_URL ||
-    process.env.MC_API_URL ||
-    "http://127.0.0.1:8787/v1/agents"
-  ).replace(/\/+$/, "");
-  const adminKey =
-    process.env.NEXT_PUBLIC_MC_ADMIN_KEY ||
-    process.env.MC_ADMIN_KEY ||
-    "";
-  if (!adminKey) {
-    throw new Error("MC_ADMIN_KEY is not set");
-  }
-  return `${url}/v1/agents/events/stream?token=${encodeURIComponent(adminKey)}`;
+  const prefix =
+    process.env.NEXT_PUBLIC_MC_API_PROXY || "/agents/api/v1/agents";
+  return `${prefix.replace(/\/+$/, "")}/events/stream`;
 }

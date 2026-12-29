@@ -1,0 +1,40 @@
+[Unit]
+Description=OpenClaw Mission Control pull collector
+Documentation=file:///home/cechinel/menuboard-mission-control/docs/collector.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cechinel
+WorkingDirectory=/home/cechinel/menuboard-mission-control/apps/collector
+
+# The config file must exist and be mode 0600 — the collector refuses to
+# start otherwise. It holds NO credential.
+Environment=MC_COLLECTOR_CONFIG=/etc/openclaw-mission-control/collector.json
+
+# The admin key lives here, NOT in the config file. Mode 0600.
+# The leading "-" makes the unit start even when this file is absent
+# (the collector then exits 78 with a clear message).
+EnvironmentFile=-/etc/openclaw-mission-control/collector.env
+
+ExecStart=/usr/bin/node dist/run.js
+Restart=on-failure
+RestartSec=15
+
+# The collector is background telemetry: it must never compete with the
+# video pipelines (PV/DF) for CPU or IO.
+Nice=10
+IOSchedulingClass=idle
+
+# The collector only reads the host and POSTs snapshots. It writes nothing
+# except its own stdout (journald).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

@@ -7,9 +7,10 @@
  * so the cards and tiles update without a page reload.
  */
 
-import { listAgents, listRecentEvents } from "@/lib/api.server";
+import { listAgents, listRecentEvents, listSnapshots } from "@/lib/api.server";
 import { liveStreamUrl } from "@/lib/api.server";
 import { LiveStreamProvider } from "@/components/LiveStreamProvider";
+import { SnapshotPanel } from "@/components/SnapshotPanel";
 import {
   HeroStrip,
   SummarySection,
@@ -21,9 +22,10 @@ export const revalidate = 0;
 export const dynamic = "force-dynamic";
 
 export default async function OverviewPage() {
-  const [agents, recent] = await Promise.all([
+  const [agents, recent, snapshots] = await Promise.all([
     listAgents().catch(() => []),
     listRecentEvents(120).catch(() => ({ events: [] })),
+    listSnapshots(120).catch(() => []),
   ]);
 
   return (
@@ -36,6 +38,7 @@ export default async function OverviewPage() {
         <HeroStrip />
         <SummarySection />
         <AgentsSection />
+        <SnapshotPanel initialSnapshots={snapshots} />
         <LiveActivitySection />
       </div>
     </LiveStreamProvider>

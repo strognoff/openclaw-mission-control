@@ -1,0 +1,24 @@
+{
+  "name": "@openclaw-mc/collector-runner",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Mission Control pull collector — bounded, read-only agent telemetry.",
+  "type": "module",
+  "main": "./dist/run.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/run.js",
+    "test": "vitest run",
+    "lint": "ESLINT_USE_FLAT_CONFIG=false eslint src test --ext .ts"
+  },
+  "dependencies": {
+    "@openclaw-mc/collector": "*",
+    "@openclaw-mc/shared": "*"
+  },
+  "devDependencies": {
+    "@openclaw-mc/eslint-config": "*",
+    "@types/node": "^20.11.0",
+    "typescript": "^5.4.0",
+    "vitest": "^1.6.0"
+  }
+}

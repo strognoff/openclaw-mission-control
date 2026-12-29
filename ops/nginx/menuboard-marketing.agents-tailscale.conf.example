@@ -1,0 +1,49 @@
+# Mission Control dashboard — Tailscale-only access.
+#
+# PASTE INSIDE the `server { server_name menuboard.online ... }` block of
+# /etc/nginx/sites-available/menuboard-marketing.
+#
+# Why this exists: /agents and /agents/ had NO access control at all —
+# anyone on the internet could load the dashboard (HTTP 200). Before any
+# real telemetry is published, these locations must be restricted.
+#
+# How it works: 100.64.0.0/10 is the CGNAT range Tailscale allocates to
+# tailnet peers. A request arriving over tailscale0 has a source address
+# in that range, so `allow`/`deny` is a real network-level gate — no
+# token, no cookie, no login form.
+#
+# Internal components are unaffected: the dashboard server talks to the
+# API on 127.0.0.1:8788 directly and never goes through nginx.
+#
+# ROLLBACK: delete the two `allow`/`deny` pairs (or this file) and
+# `sudo nginx -t && sudo systemctl reload nginx`.
+
+  location = /agents {
+    # Tailscale peers only.
+    allow 100.64.0.0/10;
+    deny  all;
+
+    proxy_pass http://127.0.0.1:8789/agents;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_read_timeout 3600s;
+  }
+
+  location ^~ /agents/ {
+    # Tailscale peers only.
+    allow 100.64.0.0/10;
+    deny  all;
+
+    proxy_pass http://127.0.0.1:8789/agents/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_read_timeout 3600s;
+  }

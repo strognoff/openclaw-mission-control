@@ -26,8 +26,10 @@ import {
   publishAgentAdded,
   publishAgentUpdated,
   publishEventAdded,
+  publishSnapshotUpdated,
   type SseBroker,
 } from "./sse-broker.js";
+import { snapshotBatchSchema, MAX_SNAPSHOT_BATCH } from "./snapshot-schema.js";
 import type { AppEnv } from "./env.js";
 
 const eventTypeSchema = z.enum(EVENT_TYPES as readonly [string, ...string[]]);
@@ -76,6 +78,65 @@ const createKeySchema = z.object({
 });
 
 /* ────────────────────────────────────────────────────────────────────────── */
+
+/**
+ * Convert a stored Snapshot row into the wire shape.
+ *
+ * SQLite has no JSON columns, so the nested sections live as JSON text.
+ * A row that cannot be parsed still renders — the broken section comes
+ * back empty rather than failing the whole read.
+ */
+function serializeSnapshot(row: {
+  id: string;
+  agentId: string;
+  collectedAt: Date;
+  health: string;
+  origin: string;
+  status: string;
+  name: string;
+  hostname: string;
+  platform: string;
+  openclawVersion: string | null;
+  task: string | null;
+  activity: string | null;
+  tool: string | null;
+  jobs: string;
+  gateway: string | null;
+  resources: string | null;
+  tokens: string | null;
+  logs: string;
+  errorReason: string | null;
+}): Record<string, unknown> {
+  const parse = <T>(value: string | null, fallback: T): T => {
+    if (!value) return fallback;
+    try {
+      return JSON.parse(value) as T;
+    } catch {
+      return fallback;
+    }
+  };
+  return {
+    id: row.id,
+    agentId: row.agentId,
+    collectedAt: row.collectedAt.toISOString(),
+    health: row.health,
+    origin: row.origin,
+    status: row.status,
+    name: row.name,
+    hostname: row.hostname,
+    platform: row.platform,
+    openclawVersion: row.openclawVersion,
+    task: row.task,
+    activity: row.activity,
+    tool: row.tool,
+    jobs: parse<unknown[]>(row.jobs, []),
+    gateway: parse<unknown>(row.gateway, null),
+    resources: parse<unknown>(row.resources, null),
+    tokens: parse<unknown>(row.tokens, null),
+    logs: parse<unknown[]>(row.logs, []),
+    errorReason: row.errorReason,
+  };
+}
 
 export interface RouteDeps {
   env: AppEnv;
@@ -402,6 +463,155 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
       lastHeartbeat: updated.lastHeartbeat.toISOString(),
       currentStatus: updated.currentStatus as AgentStatus,
     });
+  });
+
+  /* ────────── Snapshots (pull collector) ────────── */
+
+  /**
+   * Ingest one batch of collector snapshots.
+   *
+   * Admin-only: the collector runs on the same host as the API and
+   * authenticates with the admin key. Writes are idempotent — the
+   * (agentId, collectedAt) unique constraint means a retried push of the
+   * same snapshot is a no-op rather than a duplicate row.
+   */
+  app.post("/v1/agents/snapshots", async (req, reply) => {
+    const admin = await requireAdmin(req, reply);
+    if (!admin) return;
+
+    const parsed = snapshotBatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      reply.code(400).send({ error: "bad_request", issues: parsed.error.issues });
+      return;
+    }
+
+    const prisma = getPrisma();
+    let accepted = 0;
+    let duplicates = 0;
+
+    for (const snap of parsed.data.snapshots) {
+      const collectedAt = new Date(snap.collectedAt);
+
+      // The agent row is created on first sight so a freshly deployed
+      // collector shows up without a separate register call.
+      const agent = await prisma.agent.upsert({
+        where: { id: snap.agentId },
+        update: {
+          name: snap.name,
+          hostname: snap.hostname,
+          platform: snap.platform,
+          openclawVersion: snap.openclawVersion ?? "unknown",
+          currentStatus: snap.status,
+          currentTask: snap.task,
+          currentActivity: snap.activity,
+          currentTool: snap.tool,
+          lastSeen: collectedAt,
+          lastHeartbeat: collectedAt,
+        },
+        create: {
+          id: snap.agentId,
+          name: snap.name,
+          hostname: snap.hostname,
+          platform: snap.platform,
+          openclawVersion: snap.openclawVersion ?? "unknown",
+          currentStatus: snap.status,
+          currentTask: snap.task,
+          currentActivity: snap.activity,
+          currentTool: snap.tool,
+          lastSeen: collectedAt,
+          lastHeartbeat: collectedAt,
+        },
+      });
+
+      const existing = await prisma.snapshot.findUnique({
+        where: { agentId_collectedAt: { agentId: snap.agentId, collectedAt } },
+        select: { id: true },
+      });
+
+      if (existing) {
+        duplicates++;
+      } else {
+        await prisma.snapshot.create({
+          data: {
+            agentId: snap.agentId,
+            collectedAt,
+            health: snap.health,
+            origin: snap.origin,
+            status: snap.status,
+            name: snap.name,
+            hostname: snap.hostname,
+            platform: snap.platform,
+            openclawVersion: snap.openclawVersion,
+            task: snap.task,
+            activity: snap.activity,
+            tool: snap.tool,
+            jobs: JSON.stringify(snap.jobs),
+            gateway: snap.gateway ? JSON.stringify(snap.gateway) : null,
+            resources: snap.resources ? JSON.stringify(snap.resources) : null,
+            tokens: snap.tokens ? JSON.stringify(snap.tokens) : null,
+            logs: JSON.stringify(snap.logs),
+            errorReason: snap.errorReason,
+          },
+        });
+        accepted++;
+      }
+
+      publishAgentUpdated(broker, agent);
+      publishSnapshotUpdated(broker, {
+        type: "snapshot_updated",
+        agentId: snap.agentId,
+        collectedAt: snap.collectedAt,
+        health: snap.health,
+      });
+    }
+
+    reply.code(202).send({ accepted, duplicates, maxBatch: MAX_SNAPSHOT_BATCH });
+  });
+
+  /** Latest snapshot per agent — the dashboard card state. */
+  app.get("/v1/agents/snapshots", async (req, reply) => {
+    const admin = await requireAdmin(req, reply);
+    if (!admin) return;
+
+    const q = z
+      .object({
+        limit: z.coerce.number().int().min(1).max(500).default(50),
+      })
+      .safeParse(req.query);
+    if (!q.success) {
+      reply.code(400).send({ error: "bad_request", issues: q.error.issues });
+      return;
+    }
+
+    const prisma = getPrisma();
+    const rows = await prisma.snapshot.findMany({
+      orderBy: { collectedAt: "desc" },
+      take: q.data.limit,
+    });
+    reply.send({ snapshots: rows.map(serializeSnapshot) });
+  });
+
+  /** Time series for one agent, oldest-first (chart order). */
+  app.get("/v1/agents/:id/snapshots", async (req, reply) => {
+    const admin = await requireAdmin(req, reply);
+    if (!admin) return;
+    const params = req.params as { id: string };
+    const q = z
+      .object({
+        limit: z.coerce.number().int().min(1).max(500).default(60),
+      })
+      .safeParse(req.query);
+    if (!q.success) {
+      reply.code(400).send({ error: "bad_request", issues: q.error.issues });
+      return;
+    }
+
+    const rows = await getPrisma().snapshot.findMany({
+      where: { agentId: params.id },
+      orderBy: { collectedAt: "desc" },
+      take: q.data.limit,
+    });
+    reply.send({ snapshots: rows.reverse().map(serializeSnapshot) });
   });
 
   /* ────────── List / detail ────────── */

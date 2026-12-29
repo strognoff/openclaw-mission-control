@@ -18,6 +18,10 @@
       "types": "./dist/sanitise.d.ts",
       "default": "./dist/sanitise.js"
     },
+    "./snapshot": {
+      "types": "./dist/snapshot.d.ts",
+      "default": "./dist/snapshot.js"
+    },
     "./package.json": "./package.json"
   },
   "files": ["dist", "src"],
