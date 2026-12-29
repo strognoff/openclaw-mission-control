@@ -191,6 +191,24 @@ describe("deriveActivityEntries", () => {
     ).toMatch(/first observation/i);
   });
 
+  it("records a short run completed between two idle/ok snapshots", () => {
+    const { snapshots } = fixture();
+    const first = snapshots.find((s) => s.id === "snapshot-bravo-1")!;
+    const second = {
+      ...first,
+      id: "snapshot-bravo-short-run",
+      collectedAt: new Date(Date.parse(first.collectedAt) + 60_000).toISOString(),
+      jobs: first.jobs.map((job) => ({
+        ...job,
+        running: false,
+        lastRunAt: new Date(Date.parse(first.collectedAt) + 10_000).toISOString(),
+      })),
+    };
+    const completed = deriveActivityEntries([first, second], 20).filter((e) => e.kind === "job_finished");
+    expect(completed).toHaveLength(1);
+    expect(completed[0].detail).toContain("completed run recorded");
+    expect(deriveActivityEntries([first, {...second, jobs: first.jobs}], 20).filter((e) => e.kind === "job_finished")).toHaveLength(0);
+  });
   it("returns the newest entries first and honours the limit", () => {
     const { snapshots } = fixture();
     const entries = deriveActivityEntries(snapshots, 2);

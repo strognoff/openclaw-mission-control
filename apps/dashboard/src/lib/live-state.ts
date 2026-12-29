@@ -581,23 +581,30 @@ export function deriveActivityEntries(
             status: newer.status ?? null,
           });
         }
-        if (!job.running && before?.running) {
+        // Short jobs may start and finish between passive polls. The
+        // scheduler's lastRunAt changes on a completed run, even when both
+        // snapshots say idle/ok. Do not infer a completion merely because
+        // an active flag disappeared (e.g. after an unavailable probe).
+        const previousRun = parseMs(before?.lastRunAt);
+        const observedRun = parseMs(job.lastRunAt);
+        const newCompletedRun = !job.running && !!before &&
+          observedRun !== null &&
+          (previousRun === null || observedRun > previousRun);
+        if (newCompletedRun) {
           entries.push({
-            id: `${agentId}|${at}|job_finished|${jobId}`,
+            id: `${agentId}|${job.lastRunAt}|job_finished|${jobId}`,
             agentId,
             agentName,
             kind: "job_finished",
             label: "job finished",
-            detail: `${job.name} finished${job.status ? ` (${job.status})` : ""}.`,
+            detail: `${job.name}: completed run recorded${job.status ? ` (${job.status})` : ""}.`,
             at,
             status: newer.status ?? null,
           });
-        }
-        if (
+        } else if (
           !job.running &&
           before &&
-          !before.running &&
-          (before.status ?? null) !== (job.status ?? null)
+          (before.running || (before.status ?? null) !== (job.status ?? null))
         ) {
           entries.push({
             id: `${agentId}|${at}|job_status|${jobId}`,
@@ -605,9 +612,9 @@ export function deriveActivityEntries(
             agentName,
             kind: "job_status",
             label: "job status",
-            detail: `${job.name}: ${before.status ?? "unknown"} → ${
-              job.status ?? "unknown"
-            }.`,
+            detail: before.running
+              ? `${job.name}: no longer observed running; no new completed run recorded.`
+              : `${job.name}: ${before.status ?? "unknown"} → ${job.status ?? "unknown"}.`,
             at,
             status: newer.status ?? null,
           });
