@@ -263,6 +263,8 @@ export interface UsageSummary {
    * a single agent's figure.
    */
   agentDatabases: number | null;
+  /** Discovered stores unavailable or lacking usage tables, excluded from totals. */
+  agentDatabasesMissing?: number | null;
   /**
    * Usage rows that carry no timestamp and are therefore excluded from
    * both windows. Null when the count was not available.

@@ -706,19 +706,31 @@ def read_usage(now_ms: int):
         if not paths:
             return None, "usage store not found"
         usage = None
+        reported = 0
         deadline = time.monotonic() + USAGE_QUERY_BUDGET_S
         for path in paths:
             if time.monotonic() > deadline:
-                raise TimeoutError("usage query budget exhausted")
-            part = usage_build(path, now_ms, deadline)
+                break
+            try:
+                part = usage_build(path, now_ms, deadline)
+            except (sqlite3.Error, OSError, ValueError):
+                continue
             if usage is None:
                 usage = part
             else:
                 usage_merge(usage, part)
+            reported += 1
+        if usage is None:
+            return None, "no readable usage stores"
         usage["source"] = "session-usage"
         usage["asOf"] = usage_iso_ms(now_ms)
         usage["timezone"] = "UTC"
-        usage["agentDatabases"] = len(paths)
+        usage["agentDatabases"] = reported
+        usage["agentDatabasesMissing"] = len(paths) - reported
+        if reported < len(paths):
+            for period in ("day", "month"):
+                if usage[period]["cost"]["coverage"] == "complete":
+                    usage[period]["cost"]["coverage"] = "partial"
         return usage, None
     except Exception as exc:
         message = re.sub(r"/[\w./@+-]{2,}", "<path>", str(exc))

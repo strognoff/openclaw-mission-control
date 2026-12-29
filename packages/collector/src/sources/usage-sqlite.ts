@@ -240,6 +240,7 @@ export function normaliseUsage(raw: unknown, maxModels: number): UsageSummary | 
     models,
     truncated: raw.truncated === true,
     agentDatabases: num(raw.agentDatabases),
+    ...(raw.agentDatabasesMissing !== undefined ? { agentDatabasesMissing: num(raw.agentDatabasesMissing) } : {}),
     untimedRows: num(raw.untimedRows),
   };
 }

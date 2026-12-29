@@ -114,6 +114,7 @@ export const usageSummarySchema = z.object({
   models: z.array(modelUsageSchema).max(20),
   truncated: z.boolean(),
   agentDatabases: nullableNumber,
+  agentDatabasesMissing: nullableNumber.optional(),
   untimedRows: nullableNumber,
 });
 

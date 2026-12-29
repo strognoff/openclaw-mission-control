@@ -293,6 +293,18 @@ describe("usage helper against a real sqlite fixture", () => {
     expect(out.trim()).toBe("120.0 420.0 5 2 1");
   });
 
+  it("reports a partial subtotal when one of multiple native agent stores lacks usage tables", async () => {
+    const partialState = join(dir, "partial-state.sqlite");
+    const unavailable = join(dir, "unavailable.sqlite");
+    execFileSync("python3", ["-c", "import sqlite3,sys; sqlite3.connect(sys.argv[2]).close(); c=sqlite3.connect(sys.argv[1]); c.execute('CREATE TABLE agent_databases (agent_id TEXT,path TEXT)'); c.executemany('INSERT INTO agent_databases VALUES (?,?)',[('a',sys.argv[2]),('b',sys.argv[3])]); c.commit()", partialState, unavailable, db], {encoding:"utf8"});
+    const result = await readUsage({stateDbPath:partialState, agentsRoot:dir}, NOW);
+    expect(result.ok).toBe(true);
+    expect(result.usage?.agentDatabases).toBe(1);
+    expect(result.usage?.agentDatabasesMissing).toBe(1);
+    expect(result.usage?.day.tokens.total).toBe(420);
+    expect(result.usage?.day.cost.coverage).toBe("partial");
+  });
+
   it("does not follow a discovered database outside the configured agent directory", async () => {
     const empty = mkdtempSync(join(tmpdir(), "mc-usage-scope-"));
     try {

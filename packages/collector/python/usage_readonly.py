@@ -500,19 +500,31 @@ def main(argv=None) -> int:
         if not db_paths:
             raise FileNotFoundError("agent usage store not found")
         usage = None
+        reported = 0
         deadline = time.monotonic() + USAGE_QUERY_BUDGET_S
         for db_path in db_paths:
             if time.monotonic() > deadline:
-                raise TimeoutError("usage query budget exhausted")
-            part = build_usage(db_path, now_ms, max_models, min(args.timeout, DEFAULT_TIMEOUT_S), deadline)
+                break
+            try:
+                part = build_usage(db_path, now_ms, max_models, min(args.timeout, DEFAULT_TIMEOUT_S), deadline)
+            except (sqlite3.Error, OSError, ValueError):
+                continue
             if usage is None:
                 usage = part
             else:
                 merge_usage(usage, part)
+            reported += 1
+        if usage is None:
+            raise ValueError("no readable usage stores")
         usage["source"] = "session-usage"
         usage["asOf"] = iso_ms(now_ms)
         usage["timezone"] = "UTC"
-        usage["agentDatabases"] = len(db_paths)
+        usage["agentDatabases"] = reported
+        usage["agentDatabasesMissing"] = len(db_paths) - reported
+        if reported < len(db_paths):
+            for period in ("day", "month"):
+                if usage[period]["cost"]["coverage"] == "complete":
+                    usage[period]["cost"]["coverage"] = "partial"
         payload = envelope(True, now_ms, usage, None)
         payload, encoded = fit_bytes(payload, max_bytes)
     except Exception as exc:  # reported as a label, never raised

@@ -174,6 +174,7 @@ export function TokenCostPanel({
                 {usage
                   ? "As of " + usage.asOf +
                     (usage.agentDatabases ? " · " + usage.agentDatabases + " agent store" + (usage.agentDatabases === 1 ? "" : "s") : "") +
+                    (usage.agentDatabasesMissing ? " · " + usage.agentDatabasesMissing + " store(s) unavailable; subtotal only" : "") +
                     (usage.untimedRows ? " · " + usage.untimedRows + " untimed rows excluded" : "")
                   : "This host reported no usage."}
               </p>

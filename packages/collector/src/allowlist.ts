@@ -279,6 +279,7 @@ function projectUsage(raw: unknown): UsageSummary | null {
     models,
     truncated: raw.truncated === true,
     agentDatabases: safeNumber(raw.agentDatabases),
+    ...(raw.agentDatabasesMissing !== undefined ? { agentDatabasesMissing: safeNumber(raw.agentDatabasesMissing) } : {}),
     untimedRows: safeNumber(raw.untimedRows),
   };
 }
