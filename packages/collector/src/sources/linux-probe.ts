@@ -17,6 +17,7 @@ import { join } from "node:path";
 
 import type { GatewaySummary, ResourceSummary, TokenSummary } from "@openclaw-mc/shared";
 import { LogTailReader } from "../log-tail.js";
+import { defaultCronDbPath, defaultCronScriptPath, readCronJobs } from "./cron-sqlite.js";
 import type { LocalProbe } from "./local-source.js";
 
 const CLI_TIMEOUT_MS = 15000;
@@ -27,6 +28,16 @@ export interface LinuxProbeOptions {
   logDir?: string;
   /** Command used to read OpenClaw state. Default "openclaw". */
   openclawBin?: string;
+  /** Path to the OpenClaw state database. Default ~/.openclaw/state/openclaw.sqlite. */
+  cronDbPath?: string;
+  /** Path to the bundled read-only cron helper. */
+  cronScriptPath?: string;
+  /** Python interpreter used for the cron helper. Default "python3". */
+  pythonBin?: string;
+  /** Row cap for the cron read. */
+  cronMaxRows?: number;
+  /** Byte cap for the cron helper's output. */
+  cronMaxBytes?: number;
   /** Injectable exec (tests). */
   run?: (bin: string, args: string[], timeoutMs: number) => Promise<string>;
 }
@@ -79,6 +90,11 @@ export function parseGatewayStatus(text: string): GatewaySummary | null {
 export class LinuxProbe implements LocalProbe {
   private readonly logDir: string;
   private readonly bin: string;
+  private readonly cronDbPath: string;
+  private readonly cronScriptPath: string;
+  private readonly pythonBin: string;
+  private readonly cronMaxRows: number | undefined;
+  private readonly cronMaxBytes: number | undefined;
   private readonly run: (b: string, a: string[], t: number) => Promise<string>;
   private readonly readers = new Map<string, LogTailReader>();
   private versionCache: string | null | undefined;
@@ -87,6 +103,11 @@ export class LinuxProbe implements LocalProbe {
   constructor(opts: LinuxProbeOptions = {}) {
     this.logDir = opts.logDir ?? join(homedir(), ".openclaw", "logs");
     this.bin = opts.openclawBin ?? "openclaw";
+    this.cronDbPath = opts.cronDbPath ?? defaultCronDbPath();
+    this.cronScriptPath = opts.cronScriptPath ?? defaultCronScriptPath();
+    this.pythonBin = opts.pythonBin ?? "python3";
+    this.cronMaxRows = opts.cronMaxRows;
+    this.cronMaxBytes = opts.cronMaxBytes;
     this.run = opts.run ?? defaultRun;
   }
 
@@ -111,16 +132,24 @@ export class LinuxProbe implements LocalProbe {
     return this.versionCache;
   }
 
-  async cronJobs(): Promise<unknown[]> {
-    // stdout only: the CLI writes a Node security advisory to stderr and
-    // merging the streams breaks JSON parsing.
-    const out = await this.run(this.bin, ["cron", "list", "--json"], CLI_TIMEOUT_MS);
-    const parsed = JSON.parse(out) as unknown;
-    const maybe = parsed as { jobs?: unknown } | null;
-    if (maybe && typeof maybe === "object" && Array.isArray(maybe.jobs)) {
-      return maybe.jobs as unknown[];
+  async cronJobs(nowMs: number = Date.now()): Promise<unknown[]> {
+    // Read the runtime facts from the state database instead of shelling out
+    // to the CLI: the read is bounded, read-only, and never touches
+    // job_json, description or payload.
+    const result = await readCronJobs(
+      {
+        dbPath: this.cronDbPath,
+        scriptPath: this.cronScriptPath,
+        pythonBin: this.pythonBin,
+        maxRows: this.cronMaxRows,
+        maxBytes: this.cronMaxBytes,
+      },
+      nowMs,
+    );
+    if (!result.ok) {
+      throw new Error(result.error ?? "cron read failed");
     }
-    return Array.isArray(parsed) ? parsed : [];
+    return result.rows;
   }
 
   async gateway(): Promise<GatewaySummary | null> {

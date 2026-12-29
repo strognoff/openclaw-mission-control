@@ -22,8 +22,13 @@ export interface LocalProbe {
   hostname(): string;
   platform(): string;
   openclawVersion(): Promise<string | null>;
-  /** Raw job objects, as returned by the OpenClaw cron listing. */
-  cronJobs(): Promise<unknown[]>;
+  /**
+   * Raw job objects, as read from the OpenClaw cron listing.
+   *
+   * `nowMs` is the collection time, used to measure a running job's
+   * duration from now rather than from a stored value.
+   */
+  cronJobs(nowMs?: number): Promise<unknown[]>;
   gateway(): Promise<GatewaySummary | null>;
   resources(): Promise<ResourceSummary>;
   tokens(): Promise<TokenSummary | null>;
@@ -111,14 +116,23 @@ export class LocalSource implements SourceAdapter {
       diskTotalBytes: null,
     };
 
-    const [version, jobs, gateway, resources, tokens, logs] = await Promise.all([
+    const [version, gateway, resources, tokens, logs] = await Promise.all([
       safe(() => this.probe.openclawVersion(), null),
-      safe(() => this.probe.cronJobs(), [] as unknown[]),
       safe(() => this.probe.gateway(), null),
       safe(() => this.probe.resources(), emptyResources),
       safe(() => this.probe.tokens(), null),
       safe(() => this.probe.logLines(), [] as string[]),
     ]);
+
+    // The cron read is tracked separately: when it fails the snapshot has to
+    // say the job state is unknown, not present an empty job list as fact.
+    let jobs: unknown[] = [];
+    let cronError: string | null = null;
+    try {
+      jobs = await this.probe.cronJobs(ctx.now);
+    } catch (err) {
+      cronError = err instanceof Error ? err.message : "cron read failed";
+    }
 
     const raw = {
       agentId: this.id,
@@ -136,9 +150,9 @@ export class LocalSource implements SourceAdapter {
       tokens,
       logs,
       collectedAt,
-      health: "ok",
+      health: cronError ? "unknown" : "ok",
       origin: this.origin,
-      errorReason: null,
+      errorReason: cronError,
     };
 
     return projectSnapshot(raw);
