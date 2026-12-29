@@ -1,6 +1,7 @@
 import "./globals.css";
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
+import { logoutOwnerAction } from "@/app/login/actions";
 
 export const metadata: Metadata = {
   title: "OpenClaw Mission Control",
@@ -62,12 +63,14 @@ export default function RootLayout({
                   >
                     Agents
                   </Link>
-                  <Link
-                    className="rounded-md px-3 py-1.5 font-medium text-ink-400 hover:bg-ink-800 hover:text-ink-100 transition-colors"
-                    href="/keys"
-                  >
-                    Keys
-                  </Link>
+                  <form action={logoutOwnerAction}>
+                    <button
+                      type="submit"
+                      className="rounded-md px-3 py-1.5 font-medium text-ink-400 hover:bg-ink-800 hover:text-ink-100 transition-colors"
+                    >
+                      Sign out
+                    </button>
+                  </form>
                 </nav>
               </div>
             </div>

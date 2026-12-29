@@ -394,16 +394,9 @@ function EmptyAgentsCard() {
           No agents registered yet
         </h4>
         <p className="mt-2 max-w-md text-sm text-ink-400">
-          Mint an API key from{" "}
-          <a className="mc-link" href="/keys">
-            Keys
-          </a>{" "}
-          and the bot will appear here automatically on its first heartbeat.
-          Every agent is one{" "}
-          <code className="rounded bg-ink-800 px-1 py-0.5 font-mono text-[11px] text-ink-200">
-            POST /v1/agents/register
-          </code>{" "}
-          away.
+          Agents are enrolled by the operator. Once an agent is registered
+          against the API it appears here automatically on its first
+          heartbeat, and its status, task and tool calls stream live.
         </p>
       </div>
     </div>

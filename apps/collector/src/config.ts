@@ -69,7 +69,7 @@ const DEFAULTS: Omit<CollectorConfig, "configPath"> = {
   logDir: "~/.openclaw/logs",
   openclawBin: "openclaw",
   healthHost: "127.0.0.1",
-  healthPort: 8791,
+  healthPort: 8793,
   pushTimeoutMs: 10000,
 };
 

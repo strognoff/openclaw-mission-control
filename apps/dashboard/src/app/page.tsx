@@ -7,8 +7,10 @@
  * so the cards and tiles update without a page reload.
  */
 
+import { redirect } from "next/navigation";
 import { listAgents, listRecentEvents, listSnapshots } from "@/lib/api.server";
 import { liveStreamUrl } from "@/lib/api.server";
+import { dashboardBasePath, readOwnerSession } from "@/lib/owner-session";
 import { LiveStreamProvider } from "@/components/LiveStreamProvider";
 import { SnapshotPanel } from "@/components/SnapshotPanel";
 import {
@@ -22,6 +24,12 @@ export const revalidate = 0;
 export const dynamic = "force-dynamic";
 
 export default async function OverviewPage() {
+  // Defence in depth: the middleware already redirects unauthenticated
+  // page requests, but no agent data is fetched before the owner check.
+  if (!(await readOwnerSession())) {
+    redirect(dashboardBasePath() + "/login");
+  }
+
   const [agents, recent, snapshots] = await Promise.all([
     listAgents().catch(() => []),
     listRecentEvents(120).catch(() => ({ events: [] })),

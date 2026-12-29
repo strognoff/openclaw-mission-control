@@ -27,7 +27,7 @@
 
   "//": "Loopback health endpoint for the collector itself.",
   "healthHost": "127.0.0.1",
-  "healthPort": 8791,
+  "healthPort": 8793,
 
   "//": "Timeout for a single push to the API.",
   "pushTimeoutMs": 10000

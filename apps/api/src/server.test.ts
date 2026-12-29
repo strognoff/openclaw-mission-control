@@ -674,11 +674,13 @@ describe("snapshot ingest (pull collector)", () => {
         lastRunAt: "2026-12-29T16:00:00.000Z",
         nextRunAt: "2026-12-29T16:05:00.000Z",
         lastDurationMs: 120,
+      activeDurationMs: null,
         errorReason: null,
       },
     ],
     gateway: {
-      status: "running",
+      status: "ready",
+      ready: true, coreReady: true, failing: [], source: "readyz", eventLoopDelayP99Ms: null, eventLoopDelayMaxMs: null, cpuCoreRatio: null, mainThreadCoreRatio: null, workerCoreRatio: null, hostCpuUtilization: null, unitState: "active", recentCrashCount: null,
       lastSuccessAt: "2026-12-29T16:04:00.000Z",
       version: "2026.12.29",
       uptimeSeconds: 3600,
@@ -792,7 +794,7 @@ describe("snapshot ingest (pull collector)", () => {
     expect(stored).not.toHaveProperty("secret");
     expect(Array.isArray(stored.jobs)).toBe(true);
     expect(Array.isArray(stored.logs)).toBe(true);
-    expect(stored.gateway.status).toBe("running");
+    expect(stored.gateway.status).toBe("ready");
   });
 
   it("rejects a malformed snapshot", async () => {

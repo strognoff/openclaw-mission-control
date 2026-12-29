@@ -8,8 +8,8 @@
 import { z } from "zod";
 
 const schema = z.object({
-  MC_HOST: z.string().default("0.0.0.0"),
-  MC_PORT: z.coerce.number().int().min(1).max(65535).default(8787),
+  MC_HOST: z.enum(["127.0.0.1", "::1"]).default("127.0.0.1"),
+  MC_PORT: z.coerce.number().int().min(1).max(65535).default(8788),
   MC_LOG_LEVEL: z
     .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
     .default("info"),
@@ -43,7 +43,7 @@ const schema = z.object({
   MC_OFFLINE_AFTER_MS: z.coerce.number().int().min(100).max(3_600_000).default(90_000),
   MC_REAPER_INTERVAL_MS: z.coerce.number().int().min(50).max(600_000).default(10_000),
   MC_CORS_ORIGINS: z.string().default("*"),
-  MC_PUBLIC_BASE_URL: z.string().url().default("http://127.0.0.1:8787/v1/agents"),
+  MC_PUBLIC_BASE_URL: z.string().url().default("http://127.0.0.1:8788/v1/agents"),
 });
 
 export type AppEnv = z.infer<typeof schema>;
