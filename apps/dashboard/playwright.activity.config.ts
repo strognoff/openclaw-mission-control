@@ -21,7 +21,11 @@ const BASE = (
 
 export default defineConfig({
   testDir: "./tests",
-  testMatch: /agent-activity\.spec\.ts|token-cost.*\.spec\.ts/,
+  // Anchored on the tests directory, so the match is on the spec file name
+  // and not on anything that happens to sit in the path above it (a
+  // checkout directory called "token-cost-..." used to pull every other
+  // spec into this suite).
+  testMatch: /\/tests\/(agent-activity|token-cost[^/]*)\.spec\.ts$/,
   fullyParallel: false,
   workers: 1,
   reporter: "list",

@@ -135,7 +135,7 @@ export function TokenCostPanel({
   return (
     <section className="space-y-4" data-testid="token-cost-panel">
       <details
-        className="group rounded-2xl border border-slate-800 bg-slate-900/40"
+        className="rounded-2xl border border-slate-800 bg-slate-900/40 [&[open]_.token-cost-chevron]:rotate-90 [&[open]_.token-cost-hide]:inline [&[open]_.token-cost-show]:hidden"
         data-testid="token-cost-details"
       >
         <summary
@@ -143,7 +143,7 @@ export function TokenCostPanel({
           data-testid="token-cost-summary"
         >
           <span className="flex min-w-0 items-center gap-2">
-            <ChevronIcon className="h-5 w-5 shrink-0 text-slate-400 transition-transform duration-200 group-open:rotate-90" />
+            <ChevronIcon className="token-cost-chevron h-5 w-5 shrink-0 transform text-slate-400 transition-transform duration-200" />
             <span className="text-xl font-semibold text-slate-100">Token &amp; cost</span>
           </span>
           <span className="flex flex-wrap items-center gap-2">
@@ -160,8 +160,8 @@ export function TokenCostPanel({
               {headline.today}
             </span>
             <span className="text-xs text-slate-500">
-              <span className="group-open:hidden">Show details</span>
-              <span className="hidden group-open:inline">Hide details</span>
+              <span className="token-cost-show">Show details</span>
+              <span className="token-cost-hide hidden">Hide details</span>
             </span>
           </span>
         </summary>
