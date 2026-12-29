@@ -632,6 +632,8 @@ export class SshSource implements SourceAdapter {
       throw new Error("ssh user is not a plain account name");
     }
 
+    this.id = host.id;
+    this.name = host.name;
     this.host = host;
     this.knownHostsPath = opts.knownHostsPath ?? SSH_DEFAULT_KNOWN_HOSTS;
     this.askpassPath = opts.askpassPath ?? SSH_DEFAULT_ASKPASS;
