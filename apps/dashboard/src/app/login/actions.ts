@@ -20,17 +20,22 @@ import {
   safeEqual,
 } from "@/lib/owner-auth";
 import { dashboardBasePath } from "@/lib/owner-session";
+import { dashboardRoute } from "@/lib/dashboard-paths";
 
 export async function loginOwnerAction(formData: FormData): Promise<void> {
   const base = dashboardBasePath();
+  // Redirect targets are basePath-RELATIVE app routes. Next.js applies the
+  // base path to redirect() exactly once (server action forward + client
+  // router); prefixing the base path here applies it twice and lands on
+  // "/agents/agents/". See lib/dashboard-paths.ts.
   const ownerToken = readOwnerToken(process.env);
   if (!ownerToken) {
-    redirect(base + "/login?error=not_configured");
+    redirect(dashboardRoute("/login?error=not_configured", base));
   }
 
   const supplied = String(formData.get("token") ?? "").trim();
   if (!supplied || !safeEqual(supplied, ownerToken)) {
-    redirect(base + "/login?error=invalid");
+    redirect(dashboardRoute("/login?error=invalid", base));
   }
 
   const value = await createOwnerSession({ ownerToken });
@@ -39,7 +44,7 @@ export async function loginOwnerAction(formData: FormData): Promise<void> {
     value,
     ownerCookieOptions({ basePath: base })
   );
-  redirect(base + "/");
+  redirect(dashboardRoute("/", base));
 }
 
 export async function logoutOwnerAction(): Promise<void> {
@@ -48,5 +53,5 @@ export async function logoutOwnerAction(): Promise<void> {
     name: OWNER_SESSION_COOKIE,
     path: base,
   });
-  redirect(base + "/login");
+  redirect(dashboardRoute("/login", base));
 }

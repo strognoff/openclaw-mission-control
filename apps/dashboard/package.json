@@ -10,7 +10,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "next lint",
-    "test:smoke": "playwright test --grep @smoke"
+    "test:smoke": "playwright test --grep @smoke",
+    "build:test": "MC_DASHBOARD_BASE_PATH=/agents MC_ADMIN_KEY=00000000000000000000000000000000 MC_API_URL=http://127.0.0.1:8794/v1/agents next build",
+    "test:regression": "npm run build:test && playwright test -c playwright.auth.config.ts"
   },
   "dependencies": {
     "@openclaw-mc/shared": "*",
