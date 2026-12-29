@@ -21,7 +21,7 @@ const BASE = (
 
 export default defineConfig({
   testDir: "./tests",
-  testMatch: /agent-activity\.spec\.ts|token-cost\.spec\.ts/,
+  testMatch: /agent-activity\.spec\.ts|token-cost.*\.spec\.ts/,
   fullyParallel: false,
   workers: 1,
   reporter: "list",

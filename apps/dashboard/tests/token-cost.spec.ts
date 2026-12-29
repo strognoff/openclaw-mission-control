@@ -47,6 +47,18 @@ function hostCard(page: Page, agentId: string) {
   return page.getByTestId("agent-usage-" + agentId);
 }
 
+/**
+ * The token/cost section is collapsed by default, so its detail has to be
+ * opened before the figures inside it can be read.
+ */
+async function openTokenCost(page: Page) {
+  const details = page.getByTestId("token-cost-details");
+  if ((await details.getAttribute("open")) === null) {
+    await page.getByTestId("token-cost-summary").click();
+  }
+  await expect(page.getByTestId("fleet-usage")).toBeVisible();
+}
+
 test.describe("token and cost panel", () => {
   test.beforeEach(async ({ page }) => {
     await signIn(page);
@@ -56,6 +68,8 @@ test.describe("token and cost panel", () => {
   test("the fleet aggregate separates what is known from what is not", async ({
     page,
   }) => {
+    await openTokenCost(page);
+
     const fleet = page.getByTestId("fleet-usage");
 
     // Token counts are known for every host that reported, so the fleet
@@ -80,6 +94,8 @@ test.describe("token and cost panel", () => {
   test("a fully priced host shows its measured tokens and its estimate", async ({
     page,
   }) => {
+    await openTokenCost(page);
+
     const alpha = hostCard(page, "alpha");
 
     await expect(alpha).toContainText("Fully priced");
@@ -103,6 +119,8 @@ test.describe("token and cost panel", () => {
   test("a partly priced host says so instead of implying a full price", async ({
     page,
   }) => {
+    await openTokenCost(page);
+
     const bravo = hostCard(page, "bravo");
     await expect(bravo).toContainText("Partially priced");
     await expect(bravo).toContainText("84.0M");
@@ -110,6 +128,8 @@ test.describe("token and cost panel", () => {
   });
 
   test("a host with an unknown cost never shows a zero", async ({ page }) => {
+    await openTokenCost(page);
+
     const charlie = hostCard(page, "charlie");
 
     // The tokens are known.
@@ -129,6 +149,8 @@ test.describe("token and cost panel", () => {
   test("a host that reported nothing says it reported nothing", async ({
     page,
   }) => {
+    await openTokenCost(page);
+
     const delta = hostCard(page, "delta");
 
     await expect(delta).toContainText("Not reported");
@@ -140,6 +162,8 @@ test.describe("token and cost panel", () => {
   test("no unknown figure anywhere in the panel is drawn as a zero", async ({
     page,
   }) => {
+    await openTokenCost(page);
+
     const panel = page.getByTestId("token-cost-panel");
     await expect(panel).not.toContainText("$0.00");
     await expect(panel).not.toContainText("0.00");

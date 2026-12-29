@@ -221,3 +221,36 @@ export function fleetUsageView(entries: FleetUsageEntry[]): FleetUsageView {
   };
 }
 
+/**
+ * The compact headline for the collapsed token/cost section.
+ *
+ * Two facts only: how many hosts answered, and today's estimated cost.
+ * When nobody answered at all the subtotal is replaced by "No report", so
+ * an empty fleet can never be read as a zero. A cost that could not be
+ * priced stays an em dash, for the same reason.
+ */
+export interface UsageHeadline {
+  /** Hosts that reported usage. */
+  reporting: number;
+  /** Hosts in the fleet. */
+  total: number;
+  /** "3/4 hosts reported". */
+  coverage: string;
+  /** Today's estimate, an unknown dash, or "No report". */
+  today: string;
+  /** True when no host reported any usage at all. */
+  noReport: boolean;
+}
+
+/** Build the collapsed header's headline from the fleet view. */
+export function usageHeadline(fleet: FleetUsageView): UsageHeadline {
+  const noReport = fleet.agentsReporting === 0;
+  return {
+    reporting: fleet.agentsReporting,
+    total: fleet.agentsTotal,
+    coverage: fleet.agentsReporting + "/" + fleet.agentsTotal + " hosts reported",
+    today: noReport ? "No report" : "Today est. " + formatUsd(fleet.day.cost),
+    noReport,
+  };
+}
+

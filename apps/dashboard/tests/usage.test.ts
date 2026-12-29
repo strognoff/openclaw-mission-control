@@ -16,6 +16,7 @@ import {
   formatTokenCount,
   formatUsd,
   sumWindows,
+  usageHeadline,
   usageWindowView,
 } from "@/lib/usage";
 
@@ -251,3 +252,42 @@ describe("fleetUsageView", () => {
   });
 });
 
+describe("usageHeadline", () => {
+  it("names the reporting hosts and today's estimate", () => {
+    const fleet = fleetUsageView([
+      { id: "alpha", name: "Alpha", usage: summary() },
+      { id: "bravo", name: "Bravo", usage: summary() },
+      { id: "charlie", name: "Charlie", usage: summary({ day: window({ cost: { amount: null, currency: "USD", basis: "runtime-estimated", coverage: "unknown", missingCostEntries: null, cacheUnmeasuredInputTokens: null } }) }) },
+      { id: "delta", name: "Delta", usage: null },
+    ]);
+    const headline = usageHeadline(fleet);
+    expect(headline.reporting).toBe(3);
+    expect(headline.total).toBe(4);
+    expect(headline.coverage).toBe("3/4 hosts reported");
+    expect(headline.noReport).toBe(false);
+    // One host could not price its usage, so the fleet estimate is
+    // unknown: an em dash, never a zero.
+    expect(headline.today).toBe("Today est. —");
+  });
+
+  it("shows the estimated subtotal when the hosts priced their usage", () => {
+    const fleet = fleetUsageView([
+      { id: "alpha", name: "Alpha", usage: summary() },
+      { id: "bravo", name: "Bravo", usage: summary() },
+    ]);
+    const headline = usageHeadline(fleet);
+    expect(headline.today).toBe("Today est. $2.50");
+    expect(headline.coverage).toBe("2/2 hosts reported");
+  });
+
+  it("says No report when nobody reported at all", () => {
+    const fleet = fleetUsageView([
+      { id: "delta", name: "Delta", usage: null },
+      { id: "echo", name: "Echo", usage: undefined },
+    ]);
+    const headline = usageHeadline(fleet);
+    expect(headline.noReport).toBe(true);
+    expect(headline.today).toBe("No report");
+    expect(headline.coverage).toBe("0/2 hosts reported");
+  });
+});
