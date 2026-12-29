@@ -12,7 +12,7 @@
  *     configure an unbounded interval or an unbounded output size.
  */
 
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { FIXED_HOST_IDS, isFixedHostId, isLiteralCgnatAddress, type SshHostConfig } from "@openclaw-mc/collector";
@@ -216,6 +216,21 @@ export function parseConfig(raw: unknown, configPath: string): CollectorConfig {
   return config;
 }
 
+/** systemd DynamicUser mounts credentials root:root 0440 in a protected
+ * /run/credentials/<unit> directory (0550). This is NOT a general group-readable
+ * file exception. Both exact paths and owner/mode are checked.
+ */
+export function assertMountedCredential(path: string, directory: string, name: "api-key"|"collector-config"): void {
+  const exact = "/run/credentials/menuboard-mc-v2-collector.service";
+  if (directory !== exact || path !== exact + "/" + name) throw new ConfigError("invalid service credential path");
+  const dir = lstatSync(exact);
+  const file = lstatSync(path);
+  if (!dir.isDirectory() || dir.uid !== 0 || dir.gid !== 0 || (dir.mode & 0o227) !== 0 ||
+      !file.isFile() || file.uid !== 0 || file.gid !== 0 || ![0o400,0o440].includes(file.mode & 0o777)) {
+    throw new ConfigError("unsafe service credential mount");
+  }
+}
+
 /** Read the admin key from the environment or the key file. */
 export function resolveAdminKey(
   config: CollectorConfig,
@@ -223,7 +238,7 @@ export function resolveAdminKey(
 ): string {
   if (env.CREDENTIALS_DIRECTORY) {
     const credential = resolve(env.CREDENTIALS_DIRECTORY, "api-key");
-    assertPrivateFile(credential);
+    assertMountedCredential(credential, env.CREDENTIALS_DIRECTORY, "api-key");
     const key = readFileSync(credential, "utf8").trim();
     if (key.length < 32) throw new ConfigError("invalid API credential");
     return key;
@@ -251,7 +266,8 @@ export function loadConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): LoadedConfig {
   const path = expandHome(configPath);
-  assertPrivateFile(path);
+  if (env.CREDENTIALS_DIRECTORY) assertMountedCredential(path,env.CREDENTIALS_DIRECTORY,"collector-config");
+  else assertPrivateFile(path);
 
   let parsed: unknown;
   try {
