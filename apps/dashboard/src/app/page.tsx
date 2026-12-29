@@ -10,7 +10,7 @@
 import { redirect } from "next/navigation";
 import { listAgents, listRecentEvents, listSnapshots } from "@/lib/api.server";
 import { liveStreamUrl } from "@/lib/api.server";
-import { dashboardBasePath, readOwnerSession } from "@/lib/owner-session";
+import { readOwnerSession } from "@/lib/owner-session";
 import { LiveStreamProvider } from "@/components/LiveStreamProvider";
 import { SnapshotPanel } from "@/components/SnapshotPanel";
 import {
@@ -27,7 +27,7 @@ export default async function OverviewPage() {
   // Defence in depth: the middleware already redirects unauthenticated
   // page requests, but no agent data is fetched before the owner check.
   if (!(await readOwnerSession())) {
-    redirect(dashboardBasePath() + "/login");
+    redirect("/login");
   }
 
   const [agents, recent, snapshots] = await Promise.all([

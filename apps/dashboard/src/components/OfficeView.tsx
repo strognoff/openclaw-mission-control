@@ -103,6 +103,7 @@ const STATUS_SPRITE: Record<
     bodyClass: "bg-rose-300",
     label: "error",
   },
+  UNKNOWN: { ringClass: "bg-ink-500/60", bodyClass: "bg-ink-400", label: "unknown" },
   OFFLINE: {
     ringClass: "bg-ink-700/70",
     bodyClass: "bg-ink-600",

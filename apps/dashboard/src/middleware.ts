@@ -18,8 +18,8 @@
  */
 
 import { NextResponse, type NextRequest } from "next/server";
-import { OWNER_SESSION_COOKIE } from "./src/lib/owner-auth";
-import { decideOwnerGate } from "./src/lib/owner-gate";
+import { OWNER_SESSION_COOKIE } from "./lib/owner-auth";
+import { decideOwnerGate } from "./lib/owner-gate";
 
 const BASE_PATH =
   (process.env.MC_DASHBOARD_BASE_PATH || "/agents").replace(/\/+$/, "") || "";
@@ -47,8 +47,7 @@ export async function middleware(req: NextRequest) {
     );
   }
 
-  const url = req.nextUrl.clone();
-  url.pathname = decision.location;
+  const url = new URL(decision.location, req.url);
   url.search = "";
   return NextResponse.redirect(url);
 }

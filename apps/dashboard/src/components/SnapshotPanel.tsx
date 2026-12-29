@@ -179,7 +179,8 @@ export function SnapshotPanel({
           const history = (series.get(snap.agentId) ?? [])
             .slice()
             .reverse()
-            .map((s) => s.resources?.cpuPercent ?? 0);
+            .map((s) => s.resources?.cpuPercent)
+            .filter((x): x is number => typeof x === "number" && Number.isFinite(x));
           const logCounts = new Map<string, number>();
           for (const log of snap.logs) {
             logCounts.set(log.category, (logCounts.get(log.category) ?? 0) + log.count);
@@ -188,6 +189,9 @@ export function SnapshotPanel({
             .sort((a, b) => b[1] - a[1])
             .slice(0, 6);
           const cpu = snap.resources?.cpuPercent;
+          const age = Date.now() - Date.parse(snap.collectedAt);
+          const health = Number.isFinite(age) && age > 180000 ? "stale" : snap.health;
+          const runningCount = snap.jobs.filter(j => j.running).length;
 
           return (
             <article key={snap.agentId} className="mc-card p-5">
@@ -200,10 +204,10 @@ export function SnapshotPanel({
                 </div>
                 <span
                   className={`mc-pill ${
-                    HEALTH_STYLE[snap.health] ?? HEALTH_STYLE.unknown,
+                    HEALTH_STYLE[health] ?? HEALTH_STYLE.unknown
                   }`}
                 >
-                  {snap.health}
+                  {health}
                 </span>
               </div>
 
@@ -240,7 +244,7 @@ export function SnapshotPanel({
                   <dt className="text-ink-500">Jobs</dt>
                   <dd className="text-ink-300">
                     {snap.jobs.length}
-                    {snap.jobs.some((j) => j.running) ? " (1 running)" : ""}
+                    {runningCount ? " (" + runningCount + " running)" : ""}
                   </dd>
                 </div>
               </dl>
@@ -273,6 +277,17 @@ export function SnapshotPanel({
                 </div>
               </div>
 
+              <details className="mt-4 text-xs text-ink-300">
+                <summary className="cursor-pointer font-medium">Scheduled jobs ({snap.jobs.length})</summary>
+                <div className="mt-2 divide-y divide-ink-700/50">
+                  {snap.jobs.map(job => <div key={job.id} className="py-2">
+                    <p className="font-medium">{job.name} · {job.status ?? "unknown"}</p>
+                    <p className="text-ink-500">Last: {relativeAge(job.lastRunAt)} · Next: {job.nextRunAt ? new Date(job.nextRunAt).toLocaleString() : "unknown"}</p>
+                    {job.running && <p>Active: {job.activeDurationMs === null ? "unknown" : Math.round(job.activeDurationMs / 1000) + "s"}</p>}
+                    {!job.running && job.lastDurationMs !== null && <p>Last duration: {Math.round(job.lastDurationMs / 1000)}s</p>}
+                  </div>)}
+                </div>
+              </details>
               {snap.errorReason ? (
                 <p className="mt-3 text-xs text-amber-300">{snap.errorReason}</p>
               ) : null}

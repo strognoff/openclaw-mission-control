@@ -72,6 +72,7 @@ const STATUS_COLORS: Record<AgentStatus, { dot: string; bg: string; text: string
     text: "text-rose-200",
     ring: "ring-rose-500/30",
   },
+  UNKNOWN: { dot: "bg-ink-500", bg: "bg-ink-800/40", text: "text-ink-300", ring: "ring-ink-600/40" },
   OFFLINE: {
     dot: "bg-ink-600",
     bg: "bg-ink-900/60",

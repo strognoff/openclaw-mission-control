@@ -47,6 +47,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(url + path, {
     ...init,
     cache: "no-store",
+    redirect: "error",
     headers: {
       ...init.headers,
       authorization: "Bearer " + adminKey,
@@ -54,16 +55,13 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
     },
   });
   if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(
-      "API " + path + " returned " + res.status + ": " + text.slice(0, 200)
-    );
+    throw new Error("API returned " + res.status);
   }
   return (await res.json()) as T;
 }
 
 export async function listAgents(): Promise<Agent[]> {
-  const r = await call<{ agents: Agent[] }>("/");
+  const r = await call<{ agents: Agent[] }>("");
   return r.agents;
 }
 

@@ -9,10 +9,10 @@
  */
 
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import type { Metadata } from "next";
 import { getAgent, liveStreamUrl } from "@/lib/api.server";
-import { dashboardBasePath, readOwnerSession } from "@/lib/owner-session";
+import { readOwnerSession } from "@/lib/owner-session";
 import {
   durationHuman,
   statusColors,
@@ -42,7 +42,7 @@ export default async function AgentDetailPage({
 }) {
   // Defence in depth: no agent data is fetched before the owner check.
   if (!(await readOwnerSession())) {
-    redirect(dashboardBasePath() + "/login");
+    redirect("/login");
   }
 
   const data = await getAgent(params.id);
