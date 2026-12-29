@@ -12,3 +12,4 @@ export * from "./sources/remote-source.js";
 export * from "./sources/linux-probe.js";
 export * from "./sources/gateway-probe.js";
 export * from "./sources/cron-sqlite.js";
+export * from "./sources/ssh-source.js";

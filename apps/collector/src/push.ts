@@ -41,6 +41,7 @@ export async function pushSnapshot(opts: PushOptions): Promise<PushResult> {
   try {
     response = await doFetch(`${opts.apiBase}/snapshots`, {
       method: "POST",
+      redirect: "error",
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${opts.adminKey}`,

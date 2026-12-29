@@ -134,3 +134,17 @@ describe("loadConfig", () => {
     expect(() => loadConfig(p, { MC_COLLECTOR_ADMIN_KEY: "k" })).toThrow(/cannot parse/);
   });
 });
+describe("protected four-agent config", () => {
+  const hosts=["quinn","jarvis","nova","rod"].map((id,i)=>({id,name:id,address:"100.64.0."+(i+1),user:"fixture",hostKeyFingerprint:"SHA256:"+"A".repeat(43),credentialId:"ssh-"+id}));
+  it("validates all four unique, literal pinned hosts",()=>{
+    expect(parseConfig({hosts},"/tmp/x.json").hosts).toHaveLength(4);
+    expect(()=>parseConfig({hosts:hosts.slice(0,3)},"/tmp/x.json")).toThrow();
+    expect(()=>parseConfig({hosts:[hosts[0],hosts[0],hosts[2],hosts[3]]},"/tmp/x.json")).toThrow();
+    expect(()=>parseConfig({hosts:hosts.map((h,i)=>i===0?{...h,credentialId:"api-key"}:h)},"/tmp/x.json")).toThrow();
+    expect(()=>parseConfig({hosts:hosts.map((h,i)=>i===0?{...h,password:"secret"}:h)},"/tmp/x.json")).toThrow();
+  });
+  it("refuses non-loopback API and health binds",()=>{
+    expect(()=>parseConfig({apiBase:"https://example.com"},"/tmp/x.json")).toThrow();
+    expect(()=>parseConfig({healthHost:"0.0.0.0"},"/tmp/x.json")).toThrow();
+  });
+});

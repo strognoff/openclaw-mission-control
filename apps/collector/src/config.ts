@@ -15,8 +15,10 @@
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+import { FIXED_HOST_IDS, isFixedHostId, isLiteralCgnatAddress, type SshHostConfig } from "@openclaw-mc/collector";
 
 export interface CollectorConfig {
+  hosts: SshHostConfig[];
   /** Stable agent id reported to Mission Control. */
   agentId: string;
   /** Display name. */
@@ -57,6 +59,7 @@ export interface LoadedConfig {
 export class ConfigError extends Error {}
 
 const DEFAULTS: Omit<CollectorConfig, "configPath"> = {
+  hosts: [],
   agentId: "quinn-local",
   name: "Quinn",
   apiBase: "http://127.0.0.1:8788/v1/agents",
@@ -130,6 +133,28 @@ export function assertPrivateFile(path: string): void {
 }
 
 /** Parse and validate a config object (already read from disk). */
+function parseHosts(value: unknown): SshHostConfig[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length !== FIXED_HOST_IDS.length) throw new ConfigError("hosts must contain exactly four fixed agents");
+  const seen = new Set<string>();
+  const addresses = new Set<string>();
+  return value.map((raw) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new ConfigError("invalid host entry");
+    const h = raw as Record<string, unknown>;
+    if (Object.keys(h).some(k => !["id","name","address","port","user","hostKeyFingerprint","credentialId"].includes(k))) throw new ConfigError("unexpected host field");
+    const id = requireString(h.id, "host.id", 32);
+    const address = requireString(h.address, "host.address", 15);
+    const user = requireString(h.user, "host.user", 32);
+    const hostKeyFingerprint = requireString(h.hostKeyFingerprint, "host fingerprint", 50);
+    const credentialId = requireString(h.credentialId, "host credential id", 32);
+    if (!isFixedHostId(id) || seen.has(id)) throw new ConfigError("unknown or duplicate host id");
+    if (!isLiteralCgnatAddress(address) || address !== address.trim() || addresses.has(address)) throw new ConfigError("invalid or duplicate Tailscale IP");
+    if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(user) || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(hostKeyFingerprint) || credentialId !== "ssh-" + id) throw new ConfigError("invalid pinned host or credential identifier");
+    seen.add(id); addresses.add(address);
+    return {id, name: requireString(h.name, "host.name", 120), address, port: requireInt(h.port ?? 22,"host.port",1,65535), user, hostKeyFingerprint, credentialId};
+  });
+}
+
 export function parseConfig(raw: unknown, configPath: string): CollectorConfig {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     throw new ConfigError("config must be a JSON object");
@@ -146,6 +171,7 @@ export function parseConfig(raw: unknown, configPath: string): CollectorConfig {
 
   const config: CollectorConfig = {
     ...DEFAULTS,
+    hosts: parseHosts(obj.hosts),
     agentId: requireString(obj.agentId ?? DEFAULTS.agentId, "agentId", 128),
     name: requireString(obj.name ?? DEFAULTS.name, "name", 120),
     apiBase: apiBaseRaw.replace(/\/+$/, ""),
@@ -185,9 +211,8 @@ export function parseConfig(raw: unknown, configPath: string): CollectorConfig {
     configPath,
   };
 
-  if (!/^https?:\/\//.test(config.apiBase)) {
-    throw new ConfigError("apiBase must be an http(s) URL");
-  }
+  if (config.apiBase !== "http://127.0.0.1:8788/v1/agents") throw new ConfigError("apiBase must be an http loopback URL for V2");
+  if (config.healthHost !== "127.0.0.1" || config.healthPort !== 8793) throw new ConfigError("health must bind V2 loopback port 8793");
   return config;
 }
 
@@ -196,6 +221,13 @@ export function resolveAdminKey(
   config: CollectorConfig,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
+  if (env.CREDENTIALS_DIRECTORY) {
+    const credential = resolve(env.CREDENTIALS_DIRECTORY, "api-key");
+    assertPrivateFile(credential);
+    const key = readFileSync(credential, "utf8").trim();
+    if (key.length < 32) throw new ConfigError("invalid API credential");
+    return key;
+  }
   const fromEnv = env[config.adminKeyEnv];
   if (fromEnv && fromEnv.trim().length > 0) return fromEnv.trim();
 

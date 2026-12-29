@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""Bounded, read-only snapshot reader for an OpenClaw agent host.
+
+This script is the payload of the Mission Control SSH pull. It is pushed on
+stdin and executed as `python3 -`, so it takes NO arguments: there is no
+channel through which a UI, a config field or a remote peer could inject a
+command, a path or a parameter.
+
+It reads exactly three things, all read-only:
+
+  1. the OpenClaw cron job table, through a read-only sqlite connection
+     (mode=ro plus PRAGMA query_only=ON) selecting allowlisted columns only;
+  2. the host's own /proc counters (load, memory, cpu) and its root filesystem
+     usage;
+  3. the local gateway's loopback readiness document (/readyz on 127.0.0.1).
+
+It reads NO configuration file. The readiness port is the fixed, verified
+18789 that every agent host serves on its own loopback, so the private
+OpenClaw host config (which holds the gateway auth token) is never
+opened, never parsed and never copied out of.
+
+A field the readiness document does not carry is reported as unknown
+(None). It is never derived from a neighbouring field: a gateway that
+answers 200 without a core-readiness flag has an UNKNOWN core, not a
+ready one.
+
+It writes exactly one JSON envelope on stdout. It never writes a file, never
+opens a socket other than to 127.0.0.1, never follows a redirect, and never
+forwards a job description, a job payload, a log line or a file path. A
+failure is reported as a short, path-free label; nothing is guessed and no
+value is carried over from an earlier run.
+
+The cron query below is kept in sync with `cron_jobs_readonly.py` (the local
+helper) by `test/remote-helper.test.ts`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sqlite3
+import sys
+import time
+import urllib.request
+
+# Runtime state fields that may leave the host. Nothing else from
+# `state_json` is read.
+STATE_PATHS = (
+    "$.runningAtMs",
+    "$.lastRunAtMs",
+    "$.lastRunStatus",
+    "$.lastDurationMs",
+    "$.nextRunAtMs",
+)
+
+MAX_ROWS = 200
+MAX_BYTES = 256 * 1024
+MAX_NAME = 120
+MAX_ERROR = 160
+MAX_FAILING = 10
+
+SQLITE_TIMEOUT_S = 0.2
+# The verified local readiness port every agent host serves. It is a
+# constant on purpose: discovering it would mean reading the private
+# OpenClaw host config, which this script must never open.
+READY_PORT = 18789
+READY_TIMEOUT_S = 2.0
+READY_MAX_BYTES = 64 * 1024
+CPU_SAMPLE_S = 0.05
+
+
+# --------------------------------------------------------------------------
+# paths (discovered, never supplied)
+# --------------------------------------------------------------------------
+
+
+def home() -> str:
+    """The remote account's home directory."""
+    try:
+        return os.path.expanduser("~")
+    except Exception:
+        return ""
+
+
+def state_db_path() -> str:
+    """The OpenClaw state database of the remote account."""
+    return os.path.join(home(), ".openclaw", "state", "openclaw.sqlite")
+
+
+# --------------------------------------------------------------------------
+# cron table (read-only)
+# --------------------------------------------------------------------------
+
+
+def build_query(guard_json: bool) -> str:
+    """SELECT over the allowlisted columns only."""
+    cols = ["job_id", "name", "enabled"]
+    for path in STATE_PATHS:
+        if guard_json:
+            # One malformed state_json must not cost us the other jobs.
+            cols.append(
+                "CASE WHEN json_valid(state_json) "
+                "THEN json_extract(state_json, '%s') END" % path
+            )
+        else:
+            cols.append("json_extract(state_json, '%s')" % path)
+    return (
+        "SELECT "
+        + ", ".join(cols)
+        + " FROM cron_jobs WHERE enabled = 1 ORDER BY job_id LIMIT ?"
+    )
+
+
+def read_rows(db_path: str, max_rows: int):
+    """Read the enabled jobs. The connection is always closed."""
+    uri = "file:" + db_path.replace("?", "%3f").replace("#", "%23") + "?mode=ro"
+    con = sqlite3.connect(uri, uri=True, timeout=SQLITE_TIMEOUT_S)
+    try:
+        con.execute("PRAGMA query_only=ON")
+        try:
+            con.execute("SELECT json_valid('{}')").fetchone()
+            guard_json = True
+        except sqlite3.Error:
+            guard_json = False
+        cursor = con.execute(build_query(guard_json), (max_rows + 1,))
+        return cursor.fetchall()
+    finally:
+        con.close()
+
+
+def to_job(row) -> dict:
+    """Map one row onto the raw job shape the collector already maps."""
+    (
+        job_id,
+        name,
+        enabled,
+        running_at,
+        last_run_at,
+        last_status,
+        last_duration,
+        next_run,
+    ) = row
+
+    running = running_at is not None
+    status = (
+        "running"
+        if running
+        else (last_status if isinstance(last_status, str) and last_status else "unknown")
+    )
+    return {
+        "id": job_id,
+        "name": (name or job_id or "")[:MAX_NAME],
+        "enabled": bool(enabled),
+        "status": status,
+        "state": {
+            "lastRunStatus": last_status if isinstance(last_status, str) else None,
+            "lastRunAtMs": last_run_at,
+            "nextRunAtMs": next_run,
+            "lastDurationMs": last_duration if isinstance(last_duration, int) else None,
+            "runningAtMs": running_at,
+        },
+    }
+
+
+# --------------------------------------------------------------------------
+# host metrics (read-only)
+# --------------------------------------------------------------------------
+
+
+def read_load() -> dict:
+    out = {"load1": None, "load5": None, "load15": None}
+    try:
+        with open("/proc/loadavg", "r", encoding="utf-8") as handle:
+            parts = handle.read().strip().split()
+        for key, index in (("load1", 0), ("load5", 1), ("load15", 2)):
+            try:
+                value = float(parts[index])
+            except (IndexError, ValueError):
+                continue
+            if value == value and abs(value) != float("inf"):
+                out[key] = value
+    except Exception:
+        pass
+    return out
+
+
+def read_mem() -> dict:
+    out = {"ramUsedBytes": None, "ramTotalBytes": None}
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as handle:
+            text = handle.read()
+    except Exception:
+        return out
+
+    values = {}
+    for line in text.splitlines():
+        key, _, rest = line.partition(":")
+        parts = rest.split()
+        if not parts:
+            continue
+        try:
+            values[key] = int(parts[0]) * 1024
+        except ValueError:
+            continue
+    total = values.get("MemTotal")
+    available = values.get("MemAvailable")
+    if total is not None:
+        out["ramTotalBytes"] = total
+        if available is not None:
+            out["ramUsedBytes"] = max(0, total - available)
+    return out
+
+
+def read_disk() -> dict:
+    out = {"diskUsedBytes": None, "diskTotalBytes": None}
+    try:
+        stats = os.statvfs("/")
+        block = stats.f_frsize or stats.f_bsize
+        total = block * stats.f_blocks
+        free = block * stats.f_bfree
+        out["diskTotalBytes"] = total
+        out["diskUsedBytes"] = max(0, total - free)
+    except Exception:
+        pass
+    return out
+
+
+def read_cpu() -> float | None:
+    """Busy percentage from two /proc/stat samples."""
+
+    def sample():
+        try:
+            with open("/proc/stat", "r", encoding="utf-8") as handle:
+                for line in handle:
+                    if not line.startswith("cpu "):
+                        continue
+                    nums = [float(v) for v in line.split()[1:]]
+                    if len(nums) < 5:
+                        return None
+                    return nums
+        except Exception:
+            return None
+        return None
+
+    first = sample()
+    if first is None:
+        return None
+    time.sleep(CPU_SAMPLE_S)
+    second = sample()
+    if second is None:
+        return None
+
+    def totals(nums):
+        idle = nums[3] + nums[4]
+        return idle, sum(nums)
+
+    idle1, total1 = totals(first)
+    idle2, total2 = totals(second)
+    d_total = total2 - total1
+    d_idle = idle2 - idle1
+    if d_total <= 0:
+        return None
+    busy = (d_total - d_idle) / d_total * 100.0
+    if busy < 0:
+        return 0.0
+    if busy > 100:
+        return 100.0
+    return busy
+
+
+# --------------------------------------------------------------------------
+# gateway readiness (loopback only)
+# --------------------------------------------------------------------------
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects: a redirect could point away from loopback."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def read_readyz() -> dict:
+    """Read the local gateway readiness document. Never leaves loopback."""
+    out = {
+        "observed": False,
+        "ready": None,
+        "coreReady": None,
+        "status": None,
+        "uptimeMs": None,
+        "failing": [],
+        "hostCpuUtilization": None,
+        "eventLoopDelayP99Ms": None,
+    }
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _NoRedirect,
+    )
+    url = "http://127.0.0.1:%d/readyz" % READY_PORT
+    try:
+        with opener.open(url, timeout=READY_TIMEOUT_S) as response:
+            body = response.read(READY_MAX_BYTES + 1)
+    except Exception:
+        return out
+    if len(body) > READY_MAX_BYTES:
+        return out
+    try:
+        parsed = json.loads(body.decode("utf-8", "replace"))
+    except Exception:
+        return out
+    if not isinstance(parsed, dict):
+        return out
+
+    event_loop = parsed.get("eventLoop")
+    if not isinstance(event_loop, dict):
+        event_loop = {}
+    breakdown = event_loop.get("cpuBreakdown")
+    if not isinstance(breakdown, dict):
+        breakdown = {}
+
+    failing = parsed.get("failing")
+    labels = []
+    if isinstance(failing, list):
+        for item in failing:
+            if not isinstance(item, str):
+                continue
+            label = item.strip()[:80]
+            if label:
+                labels.append(label)
+            if len(labels) >= MAX_FAILING:
+                break
+
+    out["observed"] = True
+    out["ready"] = parsed.get("ready") if isinstance(parsed.get("ready"), bool) else None
+    out["coreReady"] = (
+        parsed.get("coreReady") if isinstance(parsed.get("coreReady"), bool) else None
+    )
+    ready = out["ready"]
+    out["status"] = "ready" if ready is True else ("degraded" if ready is False else "unknown")
+    uptime = parsed.get("uptimeMs")
+    out["uptimeMs"] = uptime if isinstance(uptime, (int, float)) else None
+    out["failing"] = labels
+    utilization = breakdown.get("hostUtilization")
+    out["hostCpuUtilization"] = (
+        utilization if isinstance(utilization, (int, float)) else None
+    )
+    delay = event_loop.get("delayP99Ms")
+    out["eventLoopDelayP99Ms"] = delay if isinstance(delay, (int, float)) else None
+    return out
+
+
+# --------------------------------------------------------------------------
+# envelope
+# --------------------------------------------------------------------------
+
+
+def short_error(exc: BaseException, db_path: str) -> str:
+    """A short, path-free label for a failure."""
+    return "cron state read failed"
+
+
+def fit_bytes(payload: dict, max_bytes: int):
+    """Drop rows from the tail until the encoded envelope fits the cap."""
+    encoded = json.dumps(payload, separators=(",", ":"))
+    while len(encoded.encode("utf-8")) > max_bytes and payload.get("jobs"):
+        payload["jobs"].pop()
+        payload["truncated"] = True
+        encoded = json.dumps(payload, separators=(",", ":"))
+    return payload, encoded
+
+
+def envelope(now_ms: int, jobs, truncated: bool, gateway: dict, resources: dict, error):
+    return {
+        "ok": error is None,
+        "readAtMs": now_ms,
+        "hostname": socket.gethostname()[:120],
+        "platform": sys.platform[:64],
+        "jobs": jobs,
+        "truncated": truncated,
+        "gateway": gateway,
+        "resources": resources,
+        "error": error,
+    }
+
+
+def main() -> int:
+    now_ms = int(time.time() * 1000)
+    db_path = state_db_path()
+
+    jobs = []
+    truncated = False
+    error = None
+    try:
+        if not os.path.exists(db_path):
+            raise FileNotFoundError("state database not found")
+        rows = read_rows(db_path, MAX_ROWS)
+        truncated = len(rows) > MAX_ROWS
+        jobs = [to_job(row) for row in rows[:MAX_ROWS]]
+    except Exception as exc:
+        error = short_error(exc, db_path)
+        jobs = []
+        truncated = False
+
+    gateway = read_readyz()
+    resources = read_load()
+    resources.update(read_mem())
+    resources.update(read_disk())
+    cpu = read_cpu()
+    resources["cpuPercent"] = cpu
+
+    payload = envelope(now_ms, jobs, truncated, gateway, resources, error)
+    payload, encoded = fit_bytes(payload, MAX_BYTES)
+    sys.stdout.write(encoded)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
