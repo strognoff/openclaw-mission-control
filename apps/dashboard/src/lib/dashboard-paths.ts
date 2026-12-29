@@ -49,3 +49,10 @@ export function dashboardRoute(
   }
   return route;
 }
+
+/** Fetch actions use app-relative routes; native HTML form redirects need the public path. */
+export function dashboardActionRedirect(route: string, basePath: string, isFetchAction: boolean): string {
+  const relative = dashboardRoute(route, basePath);
+  if (!relative.startsWith("/") || relative.startsWith("//")) throw new Error("Expected local dashboard route");
+  return isFetchAction ? relative : normalizeDashboardBasePath(basePath) + relative;
+}

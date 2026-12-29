@@ -10,7 +10,7 @@
 
 "use server";
 
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import {
   OWNER_SESSION_COOKIE,
@@ -20,7 +20,13 @@ import {
   safeEqual,
 } from "@/lib/owner-auth";
 import { dashboardBasePath } from "@/lib/owner-session";
-import { dashboardRoute } from "@/lib/dashboard-paths";
+import { dashboardActionRedirect } from "@/lib/dashboard-paths";
+
+async function actionTarget(route: string, base: string): Promise<string> {
+  // Fetch server actions are navigated by the client router, which adds basePath.
+  // Plain HTML form POSTs use the literal 303 Location instead.
+  return dashboardActionRedirect(route, base, (await headers()).has("next-action"));
+}
 
 export async function loginOwnerAction(formData: FormData): Promise<void> {
   const base = dashboardBasePath();
@@ -30,12 +36,12 @@ export async function loginOwnerAction(formData: FormData): Promise<void> {
   // "/agents/agents/". See lib/dashboard-paths.ts.
   const ownerToken = readOwnerToken(process.env);
   if (!ownerToken) {
-    redirect(dashboardRoute("/login?error=not_configured", base));
+    redirect(await actionTarget("/login?error=not_configured", base));
   }
 
   const supplied = String(formData.get("token") ?? "").trim();
   if (!supplied || !safeEqual(supplied, ownerToken)) {
-    redirect(dashboardRoute("/login?error=invalid", base));
+    redirect(await actionTarget("/login?error=invalid", base));
   }
 
   const value = await createOwnerSession({ ownerToken });
@@ -44,7 +50,7 @@ export async function loginOwnerAction(formData: FormData): Promise<void> {
     value,
     ownerCookieOptions({ basePath: base })
   );
-  redirect(dashboardRoute("/", base));
+  redirect(await actionTarget("/", base));
 }
 
 export async function logoutOwnerAction(): Promise<void> {
@@ -53,5 +59,5 @@ export async function logoutOwnerAction(): Promise<void> {
     name: OWNER_SESSION_COOKIE,
     path: base,
   });
-  redirect(dashboardRoute("/login", base));
+  redirect(await actionTarget("/login", base));
 }

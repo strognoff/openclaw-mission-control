@@ -67,3 +67,12 @@ describe("dashboardRoute", () => {
     );
   });
 });
+
+import { dashboardActionRedirect } from "../src/lib/dashboard-paths";
+
+it("preserves exactly one base path for native form and client navigation", () => {
+  expect(dashboardActionRedirect("/", "/agents", true)).toBe("/");
+  expect(dashboardActionRedirect("/", "/agents", false)).toBe("/agents/");
+  expect(dashboardActionRedirect("/login?error=invalid", "/agents", false)).toBe("/agents/login?error=invalid");
+  expect(dashboardActionRedirect("/agents/login", "/agents", true)).toBe("/login");
+});

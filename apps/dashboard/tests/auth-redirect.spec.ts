@@ -100,3 +100,18 @@ test.describe("owner login/logout redirect under the /agents base path", () => {
     expect(pathOf(page)).toBe("/agents/login");
   });
 });
+
+ test.describe("native HTML form fallback", () => {
+  test.use({ javaScriptEnabled: false });
+  test("native login rejects invalid token, accepts valid token and logs out at the public base path", async ({ page }) => {
+    await page.goto(dashboardUrl("/login"));
+    await page.getByLabel(/Owner token/i).fill("not-the-owner-token");
+    await page.getByRole("button", { name: /Sign in/i }).click();
+    await expect(page).toHaveURL(/\/agents\/login\?error=invalid$/);
+    await page.getByLabel(/Owner token/i).fill(OWNER_TOKEN);
+    await page.getByRole("button", { name: /Sign in/i }).click();
+    await expect(page).toHaveURL(/\/agents\/?$/);
+    await page.getByRole("button", { name: /Sign out/i }).click();
+    await expect(page).toHaveURL(/\/agents\/login$/);
+  });
+});
