@@ -252,3 +252,4 @@ runs inside the remote program the collector already streams.
 | `apps/dashboard/tests/usage.test.ts` | the formatting and summing rules, including unknown-is-not-zero |
 | `apps/dashboard/tests/token-cost.spec.ts` | the rendered panel: fully priced, partly priced, unknown cost, not reported |
 
+The discovered SQLite files are confined to the agent-store directory and deduplicated. A shared 400 ms query deadline across the usage reads aborts expensive aggregate scans instead of delaying the normal collector poll. The aggregate is then unavailable for that poll; the other telemetry remains available.

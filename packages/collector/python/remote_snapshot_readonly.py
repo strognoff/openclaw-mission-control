@@ -400,6 +400,7 @@ USAGE_UNTIMED_COUNT = (
 
 USAGE_MAX_MODELS = 20
 USAGE_MAX_AGENT_DBS = 8
+USAGE_QUERY_BUDGET_S = 0.4
 
 
 def usage_iso_ms(ms: int) -> str:
@@ -523,6 +524,12 @@ def usage_agent_databases():
     """Discover the per-agent stores on this host."""
     found = []
     state_db = state_db_path()
+    agents_root = os.path.join(home(), ".openclaw", "agents")
+    scope = os.path.realpath(agents_root)
+    def admit(candidate):
+        real = os.path.realpath(candidate)
+        if os.path.commonpath((scope, real)) == scope and not os.path.islink(candidate) and os.path.isfile(real) and real not in found:
+            found.append(real)
     try:
         if os.path.exists(state_db):
             uri = "file:" + state_db.replace("?", "%3f").replace("#", "%23") + "?mode=ro"
@@ -537,8 +544,7 @@ def usage_agent_databases():
                     if not isinstance(path, str) or not path:
                         continue
                     candidate = path if os.path.isabs(path) else os.path.join(root, path)
-                    if os.path.isfile(candidate):
-                        found.append(candidate)
+                    admit(candidate)
             finally:
                 con.close()
     except Exception:
@@ -549,20 +555,21 @@ def usage_agent_databases():
             for candidate in sorted(
                 glob.glob(os.path.join(agents_root, "*", "agent", "*.sqlite"))
             )[:USAGE_MAX_AGENT_DBS]:
-                if os.path.isfile(candidate):
-                    found.append(candidate)
+                admit(candidate)
         except Exception:
             pass
     return found
 
 
-def usage_read(db_path: str, now_ms: int):
+def usage_read(db_path: str, now_ms: int, deadline=None):
     """Read one agent store's day and month usage."""
     day_start, day_end, month_start, month_end = usage_window_bounds(now_ms)
     uri = "file:" + db_path.replace("?", "%3f").replace("#", "%23") + "?mode=ro"
     con = sqlite3.connect(uri, uri=True, timeout=SQLITE_TIMEOUT_S)
     try:
         con.execute("PRAGMA query_only=ON")
+        deadline = deadline if deadline is not None else time.monotonic() + USAGE_QUERY_BUDGET_S
+        con.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
         day_row = con.execute(USAGE_QUARTER_AGGREGATE, (day_start, day_end)).fetchone()
         month_row = con.execute(USAGE_QUARTER_AGGREGATE, (month_start, month_end)).fetchone()
         day_calls = usage_number(
@@ -580,7 +587,7 @@ def usage_read(db_path: str, now_ms: int):
     return day_row, month_row, day_calls, month_calls, model_rows, untimed
 
 
-def usage_build(db_path: str, now_ms: int):
+def usage_build(db_path: str, now_ms: int, deadline=None):
     """Build the usage payload for one agent store."""
     (
         day_row,
@@ -589,7 +596,7 @@ def usage_build(db_path: str, now_ms: int):
         month_calls,
         model_rows,
         untimed,
-    ) = usage_read(db_path, now_ms)
+    ) = usage_read(db_path, now_ms, deadline)
     day_start, day_end, month_start, month_end = usage_window_bounds(now_ms)
     models = []
     for row in model_rows[:USAGE_MAX_MODELS]:
@@ -699,8 +706,11 @@ def read_usage(now_ms: int):
         if not paths:
             return None, "usage store not found"
         usage = None
+        deadline = time.monotonic() + USAGE_QUERY_BUDGET_S
         for path in paths:
-            part = usage_build(path, now_ms)
+            if time.monotonic() > deadline:
+                raise TimeoutError("usage query budget exhausted")
+            part = usage_build(path, now_ms, deadline)
             if usage is None:
                 usage = part
             else:

@@ -54,6 +54,7 @@ MAX_BYTES = 64 * 1024
 MAX_ERROR = 160
 MAX_AGENT_DBS = 8
 DEFAULT_TIMEOUT_S = 0.2
+USAGE_QUERY_BUDGET_S = 0.4
 
 # The usage tables live in the per-agent store, not in the gateway state
 # database. These are the exact aggregate SELECTs; the remote helper keeps
@@ -249,6 +250,11 @@ def read_agent_databases(state_db_path, agents_root, explicit_db):
         return [explicit_db]
 
     found = []
+    scope = os.path.realpath(agents_root) if agents_root else os.path.realpath(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(state_db_path or ""))), "agents"))
+    def admit(candidate):
+        real = os.path.realpath(candidate)
+        if os.path.commonpath((scope, real)) == scope and not os.path.islink(candidate) and os.path.isfile(real) and real not in found:
+            found.append(real)
     if state_db_path and os.path.exists(state_db_path):
         try:
             uri = (
@@ -273,8 +279,7 @@ def read_agent_databases(state_db_path, agents_root, explicit_db):
                         if os.path.isabs(path)
                         else os.path.join(openclaw_root, path)
                     )
-                    if os.path.isfile(candidate):
-                        found.append(candidate)
+                    admit(candidate)
             finally:
                 con.close()
         except Exception:
@@ -284,19 +289,20 @@ def read_agent_databases(state_db_path, agents_root, explicit_db):
         for candidate in sorted(
             glob.glob(os.path.join(agents_root, "*", "agent", "*.sqlite"))
         )[:MAX_AGENT_DBS]:
-            if os.path.isfile(candidate):
-                found.append(candidate)
+            admit(candidate)
 
     return found
 
 
-def read_usage(db_path: str, now_ms: int, max_models: int, timeout_s: float):
+def read_usage(db_path: str, now_ms: int, max_models: int, timeout_s: float, deadline=None):
     """Read one agent database's day and month usage."""
     day_start, day_end, month_start, month_end = window_bounds(utc_now(now_ms))
     uri = "file:" + db_path.replace("?", "%3f").replace("#", "%23") + "?mode=ro"
     con = sqlite3.connect(uri, uri=True, timeout=timeout_s)
     try:
         con.execute("PRAGMA query_only=ON")
+        deadline = deadline if deadline is not None else time.monotonic() + USAGE_QUERY_BUDGET_S
+        con.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
         day_row = con.execute(
             USAGE_QUARTER_AGGREGATE, (day_start, day_end)
         ).fetchone()
@@ -318,7 +324,7 @@ def read_usage(db_path: str, now_ms: int, max_models: int, timeout_s: float):
     return day_row, month_row, day_calls, month_calls, model_rows, untimed
 
 
-def build_usage(db_path: str, now_ms: int, max_models: int, timeout_s: float):
+def build_usage(db_path: str, now_ms: int, max_models: int, timeout_s: float, deadline=None):
     """Build the usage payload for one agent database."""
     (
         day_row,
@@ -327,7 +333,7 @@ def build_usage(db_path: str, now_ms: int, max_models: int, timeout_s: float):
         month_calls,
         model_rows,
         untimed,
-    ) = read_usage(db_path, now_ms, max_models, timeout_s)
+    ) = read_usage(db_path, now_ms, max_models, timeout_s, deadline)
 
     day_start, day_end, month_start, month_end = window_bounds(utc_now(now_ms))
     day = _window("day", day_start, day_end, day_row, day_calls)
@@ -494,8 +500,11 @@ def main(argv=None) -> int:
         if not db_paths:
             raise FileNotFoundError("agent usage store not found")
         usage = None
+        deadline = time.monotonic() + USAGE_QUERY_BUDGET_S
         for db_path in db_paths:
-            part = build_usage(db_path, now_ms, max_models, args.timeout)
+            if time.monotonic() > deadline:
+                raise TimeoutError("usage query budget exhausted")
+            part = build_usage(db_path, now_ms, max_models, min(args.timeout, DEFAULT_TIMEOUT_S), deadline)
             if usage is None:
                 usage = part
             else:
@@ -516,4 +525,3 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-

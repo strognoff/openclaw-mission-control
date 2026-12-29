@@ -293,6 +293,17 @@ describe("usage helper against a real sqlite fixture", () => {
     expect(out.trim()).toBe("120.0 420.0 5 2 1");
   });
 
+  it("does not follow a discovered database outside the configured agent directory", async () => {
+    const empty = mkdtempSync(join(tmpdir(), "mc-usage-scope-"));
+    try {
+      const result = await readUsage({ stateDbPath: stateDb, agentsRoot: empty }, NOW);
+      expect(result.ok).toBe(false);
+      expect(result.usage).toBeNull();
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
+  });
+
   it("reports no usage at all when the store cannot be read", async () => {
     const empty = mkdtempSync(join(tmpdir(), "mc-usage-empty-"));
     try {
@@ -476,4 +487,3 @@ describe("usage normalisation", () => {
     expect(usage.models).toHaveLength(5);
   });
 });
-

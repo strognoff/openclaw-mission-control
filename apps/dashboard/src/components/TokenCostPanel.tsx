@@ -122,10 +122,10 @@ export function TokenCostPanel({
         data-testid="fleet-usage"
       >
         {[
-          { label: "Today · tokens", value: formatTokenCount(fleet.day.total) },
-          { label: "Today · cost", value: formatUsd(fleet.day.cost) },
-          { label: "This month · tokens", value: formatTokenCount(fleet.month.total) },
-          { label: "This month · cost", value: formatUsd(fleet.month.cost) },
+          { label: "Today · reported tokens", value: formatTokenCount(fleet.day.total) },
+          { label: "Today · estimated cost", value: formatUsd(fleet.day.cost) },
+          { label: "Month · reported tokens", value: formatTokenCount(fleet.month.total) },
+          { label: "Month · estimated cost", value: formatUsd(fleet.month.cost) },
         ].map((cell) => (
           <div
             key={cell.label}
@@ -144,6 +144,7 @@ export function TokenCostPanel({
         {fleet.agentsMissing > 0
           ? " · " + fleet.agentsMissing + " host" + (fleet.agentsMissing === 1 ? "" : "s") + " reported nothing"
           : ""}
+        {fleet.agentsMissing > 0 ? " · totals cover reporting hosts only" : ""}
         {fleet.asOf ? " · as of " + fleet.asOf : ""}
       </p>
 
@@ -172,7 +173,8 @@ export function TokenCostPanel({
               <p className="mt-3 text-[10px] text-slate-500">
                 {usage
                   ? "As of " + usage.asOf +
-                    (usage.agentDatabases ? " · " + usage.agentDatabases + " agent store" + (usage.agentDatabases === 1 ? "" : "s") : "")
+                    (usage.agentDatabases ? " · " + usage.agentDatabases + " agent store" + (usage.agentDatabases === 1 ? "" : "s") : "") +
+                    (usage.untimedRows ? " · " + usage.untimedRows + " untimed rows excluded" : "")
                   : "This host reported no usage."}
               </p>
             </article>
@@ -182,4 +184,3 @@ export function TokenCostPanel({
     </section>
   );
 }
-
