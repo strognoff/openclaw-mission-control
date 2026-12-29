@@ -26,26 +26,26 @@ export const revalidate = 0;
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata({
-  params,
+  params: _params,
 }: {
-  params: { id: string };
+  params: Promise<{ id: string }>;
 }): Promise<Metadata> {
   return {
-    title: `${params.id} — Mission Control`,
+    title: "Agent — Mission Control",
   };
 }
 
 export default async function AgentDetailPage({
   params,
 }: {
-  params: { id: string };
+  params: Promise<{ id: string }>;
 }) {
   // Defence in depth: no agent data is fetched before the owner check.
   if (!(await readOwnerSession())) {
     redirect("/login");
   }
 
-  const data = await getAgent(params.id);
+  const data = await getAgent((await params).id);
   if (!data) notFound();
 
   const { agent, events, runs } = data;

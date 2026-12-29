@@ -55,9 +55,9 @@ export const SSH_DEFAULT_TIMEOUT_MS = 25000;
 /** Default cap on the bytes read from the remote. */
 export const SSH_DEFAULT_MAX_BYTES = 256 * 1024;
 /** Default root-owned known_hosts file. */
-export const SSH_DEFAULT_KNOWN_HOSTS = "/etc/openclaw-mission-control/ssh_known_hosts";
+export const SSH_DEFAULT_KNOWN_HOSTS = "/etc/menuboard-mc-v2/ssh_known_hosts";
 /** Default root-owned SSH_ASKPASS helper. */
-export const SSH_DEFAULT_ASKPASS = "/etc/openclaw-mission-control/ssh_askpass.sh";
+export const SSH_DEFAULT_ASKPASS = "/etc/menuboard-mc-v2/ssh_askpass.sh";
 
 /**
  * The fixed set of agent ids a Mission Control pull may report.
@@ -493,6 +493,7 @@ export function parseRemoteEnvelope(
 ): {
   ok: boolean;
   jobs: unknown[];
+  logs: unknown[];
   truncated: boolean;
   gateway: Record<string, unknown> | null;
   resources: Record<string, unknown> | null;
@@ -503,6 +504,7 @@ export function parseRemoteEnvelope(
   const fail = (error: string) => ({
     ok: false,
     jobs: [] as unknown[],
+    logs: [] as unknown[],
     truncated: false,
     gateway: null,
     resources: null,
@@ -533,6 +535,7 @@ export function parseRemoteEnvelope(
   return {
     ok: parsed.ok === true && error === null,
     jobs,
+    logs: Array.isArray(parsed.logs) ? parsed.logs.slice(0,3) : [],
     truncated: parsed.truncated === true,
     gateway,
     resources,
@@ -765,7 +768,7 @@ export class SshSource implements SourceAdapter {
       gateway,
       resources,
       tokens: null,
-      logs: [],
+      logs: envelope.logs,
       collectedAt,
       health: decision.health,
       origin: "remote",

@@ -127,7 +127,7 @@ export function shortTime(iso: string | null | undefined): string {
 }
 
 export function isOnlineStatus(status: AgentStatus | string): boolean {
-  return status !== "OFFLINE";
+  return !["OFFLINE","UNKNOWN"].includes(status);
 }
 
 export function summarizeEvent(activity: string | null, tool: string | null): string {

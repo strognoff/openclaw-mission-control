@@ -14,7 +14,7 @@ services, jobs, configuration, prompts, or sessions on any monitored host.
   under /etc/menuboard-mc-v2/credentials must be root:root 0400, directory 0700.
   Only the collector receives the four SSH credentials. Never commit them.
   Install root-owned ssh_known_hosts (0644) and ssh_askpass.sh (0755) at
-  /etc/openclaw-mission-control, with exactly the four previously verified
+  /etc/menuboard-mc-v2, with exactly the four previously verified
   ed25519 host keys. No keyscan trust-on-first-use or secret copying to user home.
 - Supply collector-config JSON with exact four hosts fields `id`, `name`,
   `address`, `port`, `user`, `hostKeyFingerprint`, `credentialId` (ssh-rod,

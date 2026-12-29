@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 /** @type {import('next').NextConfig} */
 
 // The dashboard is reverse-proxied under /agents/ on menuboard.online.
@@ -12,6 +13,7 @@ const nextConfig = {
   },
   basePath,
   output: "standalone",
+  outputFileTracingRoot: fileURLToPath(new URL("../../", import.meta.url)),
   env: {
     // Same-origin prefix of the server-side API proxy. It is a PATH, not a
     // credential — the admin key stays server-side and is never inlined.

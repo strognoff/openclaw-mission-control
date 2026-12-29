@@ -26,7 +26,7 @@ export function dashboardBasePath(): string {
 export async function readOwnerSession(): Promise<boolean> {
   const ownerToken = readOwnerToken(process.env);
   if (!ownerToken) return false;
-  const jar = cookies();
+  const jar = await cookies();
   const value = jar.get(OWNER_SESSION_COOKIE)?.value ?? null;
   return verifyOwnerSession({ cookieValue: value, ownerToken });
 }

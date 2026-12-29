@@ -37,6 +37,9 @@ helper) by `test/remote-helper.test.ts`.
 from __future__ import annotations
 
 import json
+import datetime
+import hashlib
+import stat
 import os
 import socket
 import sqlite3
@@ -370,6 +373,43 @@ def fit_bytes(payload: dict, max_bytes: int):
     return payload, encoded
 
 
+def read_log_summary():
+    """Sample at most 32768 bytes of today's native JSON log. Never emit message, prompt, paths or trace IDs."""
+    day = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    path = os.path.join(home(), ".openclaw", "logs", "openclaw-"+day+".log")
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode): return []
+            start = max(0, info.st_size-32768); handle.seek(start)
+            lines=handle.read(32768).splitlines()
+        if start: lines=lines[1:]
+    except OSError:
+        return []
+    groups={}
+    def add(level,category,timestamp):
+        g=groups.setdefault((level,category),{"level":level,"category":category,"count":0,"firstAt":None,"lastAt":None,"fingerprint":hashlib.sha256((level+":"+category).encode()).hexdigest()[:16]})
+        g["count"]+=1
+        if timestamp:
+            g["firstAt"]=min(g["firstAt"] or timestamp,timestamp)
+            g["lastAt"]=max(g["lastAt"] or timestamp,timestamp)
+    for raw in lines:
+        try:
+            row=json.loads(raw);meta=row.get("_meta",{})
+            level=str(meta.get("logLevelName","")).upper()
+            if level not in ("TRACE","DEBUG","INFO","WARN","WARNING","ERROR","FATAL"):continue
+            timestamp=None
+            try:
+                dt=datetime.datetime.fromisoformat(str(row.get("time","")).replace("Z","+00:00"))
+                if dt.tzinfo:timestamp=dt.astimezone(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00","Z")
+            except (ValueError,TypeError):pass
+            add("INFO","sample",timestamp)
+            if level in ("WARN","WARNING","ERROR","FATAL"):
+                add("WARN" if level in ("WARN","WARNING") else "ERROR","native-runtime",timestamp)
+        except (ValueError,TypeError,AttributeError):continue
+    return list(groups.values())
+
 def envelope(now_ms: int, jobs, truncated: bool, gateway: dict, resources: dict, error):
     return {
         "ok": error is None,
@@ -380,6 +420,7 @@ def envelope(now_ms: int, jobs, truncated: bool, gateway: dict, resources: dict,
         "truncated": truncated,
         "gateway": gateway,
         "resources": resources,
+        "logs": read_log_summary(),
         "error": error,
     }
 

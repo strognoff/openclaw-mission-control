@@ -34,7 +34,7 @@ export async function loginOwnerAction(formData: FormData): Promise<void> {
   }
 
   const value = await createOwnerSession({ ownerToken });
-  cookies().set(
+  (await cookies()).set(
     OWNER_SESSION_COOKIE,
     value,
     ownerCookieOptions({ basePath: base })
@@ -44,7 +44,7 @@ export async function loginOwnerAction(formData: FormData): Promise<void> {
 
 export async function logoutOwnerAction(): Promise<void> {
   const base = dashboardBasePath();
-  cookies().delete({
+  (await cookies()).delete({
     name: OWNER_SESSION_COOKIE,
     path: base,
   });

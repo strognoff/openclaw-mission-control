@@ -4,7 +4,7 @@ import Link from "next/link";
 import { logoutOwnerAction } from "@/app/login/actions";
 
 export const metadata: Metadata = {
-  title: "OpenClaw Mission Control",
+  title: "Mission Control 2.0 | OpenClaw",
   description:
     "Live operations dashboard for OpenClaw bots — what every agent is doing, right now.",
 };
@@ -31,13 +31,13 @@ export default function RootLayout({
                   className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-fox-500/30 via-fox-500/10 to-indigo-500/20 ring-1 ring-fox-500/40 transition-transform duration-200 group-hover:scale-105 group-hover:rotate-3"
                   aria-hidden
                 >
-                  <span className="text-2xl drop-shadow-[0_0_8px_rgba(249,115,22,0.4)]">
-                    🦊
+                  <span className="text-sm font-black tracking-tight text-fox-300">
+                    MC
                   </span>
                 </span>
                 <div>
                   <h1 className="flex items-baseline gap-2 text-lg font-semibold tracking-tight sm:text-xl">
-                    <span className="mc-grad-text">Mission Control</span>
+                    <span className="mc-grad-text">Mission Control</span><span className="rounded-md border border-fox-500/40 px-1.5 py-0.5 text-xs text-fox-300">2.0</span>
                     <span className="text-xs font-normal uppercase tracking-[0.2em] text-ink-500">
                       OpenClaw
                     </span>
@@ -54,7 +54,7 @@ export default function RootLayout({
                     <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400 fox-pulse" />
                     <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
                   </span>
-                  Live
+                  Private
                 </span>
                 <nav className="flex items-center gap-1 rounded-lg border border-ink-800 bg-ink-900/60 p-1 text-sm">
                   <Link
@@ -86,10 +86,10 @@ export default function RootLayout({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p>
                 Mission Control ·{" "}
-                <span className="font-mono text-ink-400">OpenClaw 2026.9.2</span>
+                <span className="font-mono text-ink-400">Verified snapshots</span>
               </p>
               <p className="font-mono text-[11px] text-ink-600">
-                Sanitised lifecycle events only · No prompt content logged
+                Passive read-only telemetry · No prompt content logged
               </p>
             </div>
           </footer>

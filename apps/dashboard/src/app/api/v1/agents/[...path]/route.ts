@@ -34,7 +34,7 @@ import {
 export const dynamic = "force-dynamic";
 
 interface RouteContext {
-  params: { path?: string[] } | Promise<{ path?: string[] }>;
+  params: Promise<{ path?: string[] }>;
 }
 
 function json(status: number, body: unknown): Response {

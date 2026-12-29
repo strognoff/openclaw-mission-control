@@ -22,9 +22,9 @@ const ERROR_MESSAGES: Record<string, string> = {
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: { error?: string };
+  searchParams: Promise<{ error?: string }>;
 }) {
-  const reason = searchParams?.error ?? "";
+  const reason = (await searchParams)?.error ?? "";
   const message = ERROR_MESSAGES[reason];
 
   return (

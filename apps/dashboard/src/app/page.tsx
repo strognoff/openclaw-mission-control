@@ -14,8 +14,6 @@ import { readOwnerSession } from "@/lib/owner-session";
 import { LiveStreamProvider } from "@/components/LiveStreamProvider";
 import { SnapshotPanel } from "@/components/SnapshotPanel";
 import {
-  HeroStrip,
-  SummarySection,
   AgentsSection,
   LiveActivitySection,
 } from "@/components/OverviewClient";
@@ -43,10 +41,8 @@ export default async function OverviewPage() {
       streamUrl={liveStreamUrl()}
     >
       <div className="space-y-10">
-        <HeroStrip />
-        <SummarySection />
-        <AgentsSection />
         <SnapshotPanel initialSnapshots={snapshots} />
+        <details className="mc-card p-5"><summary className="cursor-pointer text-sm font-medium text-ink-300">Agent office & detail view</summary><div className="mt-5"><AgentsSection /></div></details>
         <LiveActivitySection />
       </div>
     </LiveStreamProvider>
