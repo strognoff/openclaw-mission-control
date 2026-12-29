@@ -23,10 +23,16 @@ import type {
   GatewaySummary,
   JobSummary,
   LogSummary,
+  ModelUsage,
   ResourceSummary,
   SnapshotHealth,
   SnapshotOrigin,
   TokenSummary,
+  UsageCost,
+  UsageCoverageStatus,
+  UsageSummary,
+  UsageTokenCounts,
+  UsageWindow,
 } from "@openclaw-mc/shared";
 
 export const MAX_NAME = 120;
@@ -35,6 +41,8 @@ export const MAX_ERROR = 160;
 export const MAX_JOBS = 200;
 export const MAX_LOGS = 40;
 export const MAX_ID = 128;
+/** Maximum number of per-model usage rows carried into a snapshot. */
+export const MAX_USAGE_MODELS = 20;
 
 const AGENT_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const HEALTH_VALUES: readonly SnapshotHealth[] = ["ok", "stale", "unreachable", "unknown"];
@@ -182,11 +190,96 @@ function projectTokens(raw: unknown): TokenSummary | null {
   if (!isPlainObject(raw)) return null;
   const totalTokens = safeNumber(raw.totalTokens);
   const costUsd = safeNumber(raw.costUsd);
+  const usage = projectUsage(raw.usage);
   const reported = raw.source === "reported" && (totalTokens !== null || costUsd !== null);
   return {
     totalTokens: reported ? totalTokens : null,
     costUsd: reported ? costUsd : null,
-    source: reported ? "reported" : "unavailable",
+    source: reported || usage !== null ? "reported" : "unavailable",
+    usage,
+  };
+}
+
+/**
+ * Project the detailed usage block.
+ *
+ * A block that does not satisfy the contract is dropped whole rather than
+ * repaired: a half-understood usage block would be worse than none. Every
+ * number stays nullable, so "not measured" never becomes zero.
+ */
+function projectUsageTokens(raw: unknown): UsageTokenCounts | null {
+  if (!isPlainObject(raw)) return null;
+  return {
+    input: safeNumber(raw.input),
+    output: safeNumber(raw.output),
+    cacheRead: safeNumber(raw.cacheRead),
+    cacheWrite: safeNumber(raw.cacheWrite),
+    total: safeNumber(raw.total),
+  };
+}
+
+function projectUsageCost(raw: unknown): UsageCost | null {
+  if (!isPlainObject(raw)) return null;
+  const coverage: UsageCoverageStatus =
+    raw.coverage === "complete" || raw.coverage === "partial" ? raw.coverage : "unknown";
+  return {
+    amount: safeNumber(raw.amount),
+    // The runtime records its cost counters in USD and never reports
+    // provider invoicing, so the currency and the basis are fixed facts
+    // about the source rather than per-value claims.
+    currency: "USD",
+    basis: "runtime-estimated",
+    coverage,
+    missingCostEntries: safeNumber(raw.missingCostEntries),
+    cacheUnmeasuredInputTokens: safeNumber(raw.cacheUnmeasuredInputTokens),
+  };
+}
+
+function projectUsageWindow(raw: unknown, period: "day" | "month"): UsageWindow | null {
+  if (!isPlainObject(raw)) return null;
+  const startAt = safeIso(raw.startAt);
+  const endAt = safeIso(raw.endAt);
+  if (!startAt || !endAt) return null;
+  const tokens = projectUsageTokens(raw.tokens);
+  const cost = projectUsageCost(raw.cost);
+  if (!tokens || !cost) return null;
+  return { period, startAt, endAt, tokens, cost, calls: safeNumber(raw.calls) };
+}
+
+function projectUsage(raw: unknown): UsageSummary | null {
+  if (!isPlainObject(raw)) return null;
+  const asOf = safeIso(raw.asOf);
+  if (!asOf) return null;
+  const day = projectUsageWindow(raw.day, "day");
+  const month = projectUsageWindow(raw.month, "month");
+  if (!day || !month) return null;
+  const models: ModelUsage[] = [];
+  if (Array.isArray(raw.models)) {
+    for (const item of raw.models) {
+      if (models.length >= MAX_USAGE_MODELS) break;
+      if (!isPlainObject(item)) continue;
+      const tokens = projectUsageTokens(item.tokens);
+      const cost = projectUsageCost(item.cost);
+      if (!tokens || !cost) continue;
+      models.push({
+        provider: safeString(item.provider, 120),
+        model: safeString(item.model, 120),
+        tokens,
+        cost,
+        calls: safeNumber(item.calls),
+      });
+    }
+  }
+  return {
+    source: "session-usage",
+    asOf,
+    timezone: "UTC",
+    day,
+    month,
+    models,
+    truncated: raw.truncated === true,
+    agentDatabases: safeNumber(raw.agentDatabases),
+    untimedRows: safeNumber(raw.untimedRows),
   };
 }
 

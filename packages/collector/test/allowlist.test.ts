@@ -6,6 +6,7 @@ import {
   safeString,
   MAX_JOBS,
   MAX_LOGS,
+  MAX_USAGE_MODELS,
 } from "../src/allowlist.js";
 
 const CONTRACT_KEYS = [
@@ -161,6 +162,203 @@ describe("projectSnapshot", () => {
     expect(out.resources?.cpuPercent).toBeNull();
     expect(out.resources?.load1).toBe(1.5);
     expect(out.resources?.ramUsedBytes).toBeNull();
+  });
+
+  it("keeps the detailed usage block and pins its currency and basis", () => {
+    const out = projectSnapshot({
+      agentId: "quinn",
+      tokens: {
+        totalTokens: 120,
+        costUsd: 0.25,
+        source: "reported",
+        usage: {
+          source: "session-usage",
+          asOf: "2026-12-29T12:00:00.000Z",
+          timezone: "UTC",
+          day: {
+            period: "day",
+            startAt: "2026-12-29T00:00:00.000Z",
+            endAt: "2026-12-30T00:00:00.000Z",
+            tokens: { input: 1, output: 2, cacheRead: 3, cacheWrite: 0, total: 6 },
+            cost: {
+              amount: 0.25,
+              currency: "USD",
+              basis: "runtime-estimated",
+              coverage: "complete",
+              missingCostEntries: 0,
+              cacheUnmeasuredInputTokens: 0,
+            },
+            calls: 3,
+          },
+          month: {
+            period: "month",
+            startAt: "2026-12-01T00:00:00.000Z",
+            endAt: "2027-01-01T00:00:00.000Z",
+            tokens: { input: 1, output: 2, cacheRead: 3, cacheWrite: 0, total: 6 },
+            cost: {
+              amount: 0.25,
+              currency: "USD",
+              basis: "runtime-estimated",
+              coverage: "complete",
+              missingCostEntries: 0,
+              cacheUnmeasuredInputTokens: 0,
+            },
+            calls: 3,
+          },
+          models: [],
+          truncated: false,
+          agentDatabases: 1,
+          untimedRows: 0,
+        },
+      },
+    });
+    const usage = out.tokens?.usage;
+    expect(usage).not.toBeNull();
+    expect(usage?.source).toBe("session-usage");
+    expect(usage?.day.tokens.total).toBe(6);
+    expect(usage?.day.cost.currency).toBe("USD");
+    expect(usage?.day.cost.basis).toBe("runtime-estimated");
+    expect(usage?.day.cost.coverage).toBe("complete");
+    expect(usage?.agentDatabases).toBe(1);
+  });
+
+  it("keeps an unknown usage figure unknown instead of coercing it to zero", () => {
+    const out = projectSnapshot({
+      agentId: "quinn",
+      tokens: {
+        totalTokens: null,
+        costUsd: null,
+        source: "unavailable",
+        usage: {
+          source: "session-usage",
+          asOf: "2026-12-29T12:00:00.000Z",
+          timezone: "UTC",
+          day: {
+            period: "day",
+            startAt: "2026-12-29T00:00:00.000Z",
+            endAt: "2026-12-30T00:00:00.000Z",
+            tokens: { input: null, output: null, cacheRead: null, cacheWrite: null, total: null },
+            cost: {
+              amount: null,
+              currency: "USD",
+              basis: "runtime-estimated",
+              coverage: "unknown",
+              missingCostEntries: null,
+              cacheUnmeasuredInputTokens: null,
+            },
+            calls: null,
+          },
+          month: {
+            period: "month",
+            startAt: "2026-12-01T00:00:00.000Z",
+            endAt: "2027-01-01T00:00:00.000Z",
+            tokens: { input: null, output: null, cacheRead: null, cacheWrite: null, total: null },
+            cost: {
+              amount: null,
+              currency: "USD",
+              basis: "runtime-estimated",
+              coverage: "unknown",
+              missingCostEntries: null,
+              cacheUnmeasuredInputTokens: null,
+            },
+            calls: null,
+          },
+          models: [],
+          truncated: false,
+          agentDatabases: null,
+          untimedRows: null,
+        },
+      },
+    });
+    const usage = out.tokens?.usage;
+    expect(usage?.day.tokens.total).toBeNull();
+    expect(usage?.day.cost.amount).toBeNull();
+    expect(usage?.day.cost.coverage).toBe("unknown");
+    expect(usage?.day.calls).toBeNull();
+    expect(usage?.agentDatabases).toBeNull();
+    // A usage block makes the token summary reported even when the
+    // legacy single-number view has nothing to say.
+    expect(out.tokens?.source).toBe("reported");
+    expect(out.tokens?.totalTokens).toBeNull();
+  });
+
+  it("drops a usage block that does not satisfy the contract", () => {
+    const out = projectSnapshot({
+      agentId: "quinn",
+      tokens: {
+        totalTokens: null,
+        costUsd: null,
+        source: "unavailable",
+        usage: { source: "session-usage" },
+      },
+    });
+    expect(out.tokens?.usage).toBeNull();
+    expect(out.tokens?.source).toBe("unavailable");
+  });
+
+  it("bounds the per-model usage list", () => {
+    const models = Array.from({ length: MAX_USAGE_MODELS + 25 }, (_, i) => ({
+      provider: "p",
+      model: "m" + i,
+      tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, total: 2 },
+      cost: {
+        amount: 0.1,
+        currency: "USD",
+        basis: "runtime-estimated",
+        coverage: "complete",
+        missingCostEntries: 0,
+        cacheUnmeasuredInputTokens: 0,
+      },
+      calls: 1,
+    }));
+    const out = projectSnapshot({
+      agentId: "quinn",
+      tokens: {
+        totalTokens: null,
+        costUsd: null,
+        source: "unavailable",
+        usage: {
+          source: "session-usage",
+          asOf: "2026-12-29T12:00:00.000Z",
+          timezone: "UTC",
+          day: {
+            period: "day",
+            startAt: "2026-12-29T00:00:00.000Z",
+            endAt: "2026-12-30T00:00:00.000Z",
+            tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, total: 2 },
+            cost: {
+              amount: 0.1,
+              currency: "USD",
+              basis: "runtime-estimated",
+              coverage: "complete",
+              missingCostEntries: 0,
+              cacheUnmeasuredInputTokens: 0,
+            },
+            calls: 1,
+          },
+          month: {
+            period: "month",
+            startAt: "2026-12-01T00:00:00.000Z",
+            endAt: "2027-01-01T00:00:00.000Z",
+            tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, total: 2 },
+            cost: {
+              amount: 0.1,
+              currency: "USD",
+              basis: "runtime-estimated",
+              coverage: "complete",
+              missingCostEntries: 0,
+              cacheUnmeasuredInputTokens: 0,
+            },
+            calls: 1,
+          },
+          models,
+          truncated: false,
+          agentDatabases: 1,
+          untimedRows: 0,
+        },
+      },
+    });
+    expect(out.tokens?.usage?.models).toHaveLength(MAX_USAGE_MODELS);
   });
 });
 

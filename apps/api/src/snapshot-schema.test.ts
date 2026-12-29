@@ -117,3 +117,154 @@ describe("snapshot schema", () => {
     expect(snapshotBatchSchema.safeParse({ snapshots: many }).success).toBe(true);
   });
 });
+
+/**
+ * The usage block.
+ *
+ * The API stores the token summary as opaque JSON, so the detailed usage
+ * block rides in the same column with no database migration. That only
+ * works if the schema accepts both the new shape and the legacy one that
+ * was stored before the usage feature existed.
+ */
+const USAGE_WINDOW = {
+  period: "day",
+  startAt: "2026-12-29T00:00:00.000Z",
+  endAt: "2026-12-30T00:00:00.000Z",
+  tokens: { input: 120, output: 60, cacheRead: 230, cacheWrite: 10, total: 420 },
+  cost: {
+    amount: 1.5,
+    currency: "USD",
+    basis: "runtime-estimated",
+    coverage: "complete",
+    missingCostEntries: 0,
+    cacheUnmeasuredInputTokens: 0,
+  },
+  calls: 5,
+};
+
+const USAGE = {
+  source: "session-usage",
+  asOf: "2026-12-29T12:00:00.000Z",
+  timezone: "UTC",
+  day: USAGE_WINDOW,
+  month: { ...USAGE_WINDOW, period: "month", startAt: "2026-12-01T00:00:00.000Z", endAt: "2027-01-01T00:00:00.000Z" },
+  models: [
+    {
+      provider: "openai",
+      model: "gpt-fixture",
+      tokens: { input: 120, output: 60, cacheRead: 230, cacheWrite: 10, total: 420 },
+      cost: {
+        amount: 1.5,
+        currency: "USD",
+        basis: "runtime-estimated",
+        coverage: "complete",
+        missingCostEntries: 0,
+        cacheUnmeasuredInputTokens: 0,
+      },
+      calls: 5,
+    },
+  ],
+  truncated: false,
+  agentDatabases: 1,
+  untimedRows: 0,
+};
+
+describe("usage block in the snapshot schema", () => {
+  it("accepts a snapshot carrying the detailed usage block", () => {
+    const parsed = snapshotSchema.safeParse({
+      ...VALID,
+      tokens: { totalTokens: 420, costUsd: 1.5, source: "reported", usage: USAGE },
+    });
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    expect(parsed.data.tokens?.usage?.day.tokens.total).toBe(420);
+    expect(parsed.data.tokens?.usage?.day.cost.basis).toBe("runtime-estimated");
+    expect(parsed.data.tokens?.usage?.day.cost.currency).toBe("USD");
+    expect(parsed.data.tokens?.usage?.models).toHaveLength(1);
+  });
+
+  it("still accepts a legacy snapshot that has no usage block", () => {
+    const legacy = {
+      ...VALID,
+      tokens: { totalTokens: 1234, costUsd: 0.5, source: "reported" },
+    };
+    const parsed = snapshotSchema.safeParse(legacy);
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    expect(parsed.data.tokens?.usage).toBeUndefined();
+  });
+
+  it("accepts a usage block whose cost is unknown", () => {
+    const parsed = snapshotSchema.safeParse({
+      ...VALID,
+      tokens: {
+        totalTokens: null,
+        costUsd: null,
+        source: "unavailable",
+        usage: {
+          ...USAGE,
+          day: {
+            ...USAGE_WINDOW,
+            tokens: { input: null, output: null, cacheRead: null, cacheWrite: null, total: null },
+            cost: {
+              amount: null,
+              currency: "USD",
+              basis: "runtime-estimated",
+              coverage: "unknown",
+              missingCostEntries: null,
+              cacheUnmeasuredInputTokens: null,
+            },
+            calls: null,
+          },
+        },
+      },
+    });
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    expect(parsed.data.tokens?.usage?.day.cost.amount).toBeNull();
+    expect(parsed.data.tokens?.usage?.day.cost.coverage).toBe("unknown");
+  });
+
+  it("rejects a usage block with a currency or a basis it cannot vouch for", () => {
+    const wrongCurrency = snapshotSchema.safeParse({
+      ...VALID,
+      tokens: {
+        totalTokens: null,
+        costUsd: null,
+        source: "unavailable",
+        usage: { ...USAGE, day: { ...USAGE_WINDOW, cost: { ...USAGE_WINDOW.cost, currency: "EUR" } } },
+      },
+    });
+    expect(wrongCurrency.success).toBe(false);
+
+    const wrongBasis = snapshotSchema.safeParse({
+      ...VALID,
+      tokens: {
+        totalTokens: null,
+        costUsd: null,
+        source: "unavailable",
+        usage: { ...USAGE, day: { ...USAGE_WINDOW, cost: { ...USAGE_WINDOW.cost, basis: "provider-invoiced" } } },
+      },
+    });
+    expect(wrongBasis.success).toBe(false);
+  });
+
+  it("rejects a usage block that is missing a window", () => {
+    const { month, ...withoutMonth } = USAGE;
+    expect(month).toBeTruthy();
+    const parsed = snapshotSchema.safeParse({
+      ...VALID,
+      tokens: { totalTokens: null, costUsd: null, source: "unavailable", usage: withoutMonth },
+    });
+    expect(parsed.success).toBe(false);
+  });
+
+  it("bounds the per-model list", () => {
+    const many = Array.from({ length: 21 }, (_, i) => ({ ...USAGE.models[0], model: "m" + i }));
+    const parsed = snapshotSchema.safeParse({
+      ...VALID,
+      tokens: { totalTokens: null, costUsd: null, source: "unavailable", usage: { ...USAGE, models: many } },
+    });
+    expect(parsed.success).toBe(false);
+  });
+});

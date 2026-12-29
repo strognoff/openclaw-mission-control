@@ -7,6 +7,11 @@ services, jobs, configuration, prompts, or sessions on any monitored host.
 - Four literal pinned Tailscale hosts, a single fixed Python program on SSH
   stdin, one bounded poll approximately per minute per host. No agent/model
   invocation. Credentials live only in dedicated systemd credential directories.
+- The same poll also reads the host's own session usage counters for the
+  token/cost panel. It is the same bounded read-only program on the same
+  connection: no extra SSH connection, no extra schedule, no extra
+  credential, no write path. Measured cost ≈2.7 ms of SQL and ≈50 ms of
+  wall clock per host per poll. See `docs/token-cost.md`.
 - Dashboard: 127.0.0.1:8791, existing HTTPS /agents prefix; private API:
   127.0.0.1:8794 (NOT legacy public-route upstream 8788); health: 8793.
 - Dedicated DynamicUser services and immutable root-owned /opt/menuboard-mc-v2.

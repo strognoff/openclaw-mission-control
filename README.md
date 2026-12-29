@@ -211,6 +211,26 @@ the host.
 - A 10s in-process scheduler does the reaping. Tunable via
   `MC_REAPER_INTERVAL_MS`.
 
+## Token and cost reporting
+
+The dashboard shows what each host used in tokens and what it cost, for the
+current UTC day and month, per host and for the fleet.
+
+- Token counts are **measured**: they come from the OpenClaw runtime's own
+  session usage store.
+- Costs are **estimated** by the runtime's own price table, in USD. They are
+  not provider invoicing, and the payload says so.
+- An unknown value is never rendered as a zero. A host that could not price
+  its usage shows `—`; a host that reported nothing shows "not reported".
+
+The read is part of the existing bounded, read-only collector poll: no new
+agent, no model call, no provider query, no database migration, and no
+change to any bot.
+
+Full details — the schema, the coverage rules, the all-host coverage
+limits and the measured cost of the read — are in
+[`docs/token-cost.md`](docs/token-cost.md).
+
 ## Limitations discovered in OpenClaw 2026.9.2
 
 These were surprises; full notes live in

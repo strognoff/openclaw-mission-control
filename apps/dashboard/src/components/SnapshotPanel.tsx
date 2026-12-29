@@ -10,6 +10,8 @@ import {
   useSnapshots,
 } from "@/components/LiveStreamProvider";
 import { deriveLiveAgentState } from "@/lib/live-state";
+import { formatTokenCount, formatUsd } from "@/lib/usage";
+import { TokenCostPanel } from "@/components/TokenCostPanel";
 
 /**
  * Presentation metadata for the known crew. The roster itself is NOT
@@ -126,6 +128,7 @@ export function SnapshotPanel() {
       {snapshotError&&<p className="relative mt-4 text-xs text-amber-300">Refresh unavailable; displayed observations can become stale.</p>}
       {snapshots.length===0&&!snapshotError&&<p className="relative mt-4 text-xs text-amber-300">No observations received yet — the fleet state is unavailable, not idle.</p>}
     </div>
+    <TokenCostPanel agents={fleet} latest={latest}/>
     <div className="flex items-center justify-between gap-2">
       <div><h3 className="text-xl font-semibold text-slate-100">Agent fleet</h3><p className="mt-1 text-xs text-slate-400">Scheduler and host observations · seconds/minutes, not estimates</p></div>
       <span className="whitespace-nowrap rounded-full border border-slate-700 px-3 py-1.5 text-xs text-slate-400">{fleet.length} agents</span>
@@ -167,7 +170,7 @@ export function SnapshotPanel() {
           </div>
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
             <div><p className="text-[10px] uppercase tracking-wider text-slate-500">CPU trend</p><Sparkline points={history} accent={f.accent}/></div>
-            <div className="text-right text-xs text-slate-400"><p>Gateway: {state.gateway}</p><p>Token/cost: {s?.tokens?.totalTokens??"not collected"}</p></div>
+            <div className="text-right text-xs text-slate-400"><p>Gateway: {state.gateway}</p><p>Token/cost: {s?.tokens?.usage?formatTokenCount(s.tokens.usage.day.tokens.total)+" tok · "+formatUsd(s.tokens.usage.day.cost.amount):s?.tokens?.totalTokens!=null?formatTokenCount(s.tokens.totalTokens):"not collected"}</p></div>
           </div>
           <div className="mt-4 rounded-lg border border-slate-800 px-3 py-2 text-xs text-slate-400">{sampled?<>Recent log sample · {sampled.count} lines · <span className={errors?"text-rose-300":"text-slate-400"}>{errors} errors</span> · <span className={warns?"text-amber-300":"text-slate-400"}>{warns} warnings</span></>:"Recent log sample unavailable"}</div>
           {s?.errorReason&&<p className="mt-3 rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-300">{s.errorReason}</p>}

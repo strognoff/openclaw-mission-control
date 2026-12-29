@@ -129,11 +129,145 @@ export interface ResourceSummary {
  * Only populated when the host exposes a real aggregate. When it does not,
  * source is "unavailable" and every number is null — we never derive a
  * fake number from an unrelated signal.
+ *
+ * `totalTokens` and `costUsd` are the legacy single-number view and now
+ * carry the current UTC day's totals. The `usage` block below carries the
+ * full picture (day and month, split by token kind, with cost basis and
+ * coverage). It is optional so that snapshots stored before the usage
+ * feature existed still satisfy the contract.
  */
 export interface TokenSummary {
   totalTokens: number | null;
   costUsd: number | null;
   source: "reported" | "unavailable";
+  /** Detailed usage. Null when the host exposes no usage store. */
+  usage?: UsageSummary | null;
+}
+
+/**
+ * Measured token counts, split by kind.
+ *
+ * Every field is nullable and a null means "not measured", never zero. A
+ * zero here is a real, measured zero (the host used no tokens of that kind).
+ */
+export interface UsageTokenCounts {
+  /** Prompt/input tokens. */
+  input: number | null;
+  /** Generated/output tokens. */
+  output: number | null;
+  /** Tokens served from the provider's cache. */
+  cacheRead: number | null;
+  /** Tokens written to the provider's cache. */
+  cacheWrite: number | null;
+  /** The runtime's own total for the window. */
+  total: number | null;
+}
+
+/**
+ * How well a window's cost could be priced.
+ *
+ * "complete" — every usage entry in the window had a resolved cost.
+ * "partial"  — some entries could not be priced; the amount is a lower bound.
+ * "unknown"  — the coverage counters were not available.
+ */
+export type UsageCoverageStatus = "complete" | "partial" | "unknown";
+
+/**
+ * The cost of a window.
+ *
+ * `amount` is null when it could not be determined — it is never coerced to
+ * zero. `basis` is always "runtime-estimated": OpenClaw prices usage from
+ * its own per-model price table and never reports provider invoicing, so a
+ * cost here is an estimate even when every entry had a recorded price.
+ */
+export interface UsageCost {
+  /** The amount in `currency`. Null when unknown. */
+  amount: number | null;
+  /** The currency of `amount`. The OpenClaw runtime records USD. */
+  currency: "USD";
+  /** How the amount was produced. */
+  basis: "runtime-estimated";
+  /** Whether every usage entry in the window could be priced. */
+  coverage: UsageCoverageStatus;
+  /** Usage entries whose cost could not be resolved. Null when unknown. */
+  missingCostEntries: number | null;
+  /** Input tokens whose cost could not be measured. Null when unknown. */
+  cacheUnmeasuredInputTokens: number | null;
+}
+
+/**
+ * One bounded usage window.
+ *
+ * Windows are half-open and aligned to the UTC calendar, so `startAt` is
+ * inclusive and `endAt` exclusive. The day and month windows are "so far" —
+ * they cover the elapsed part of the current UTC day and month.
+ */
+export interface UsageWindow {
+  /** Which window this is. */
+  period: "day" | "month";
+  /** Inclusive ISO start of the window (UTC). */
+  startAt: string;
+  /** Exclusive ISO end of the window (UTC). */
+  endAt: string;
+  /** Measured token counts for the window. */
+  tokens: UsageTokenCounts;
+  /** The window's cost. */
+  cost: UsageCost;
+  /** Model calls observed in the window. Null when unknown. */
+  calls: number | null;
+}
+
+/** One model's contribution to the day window. */
+export interface ModelUsage {
+  /** The provider as recorded by the runtime. Null when missing. */
+  provider: string | null;
+  /** The model as recorded by the runtime. Null when missing. */
+  model: string | null;
+  /** Measured token counts for this model. */
+  tokens: UsageTokenCounts;
+  /** This model's cost. */
+  cost: UsageCost;
+  /** Calls to this model. Null when unknown. */
+  calls: number | null;
+}
+
+/**
+ * A host's usage, as read from the OpenClaw runtime's own session usage
+ * store.
+ *
+ * `source` is always "session-usage": the numbers come from the runtime's
+ * per-agent usage tables, read through the collector's bounded read-only
+ * helper. A host with no usage store reports no usage at all (the whole
+ * `tokens` block is unavailable) rather than reporting zeros.
+ */
+export interface UsageSummary {
+  /** Where the numbers came from. */
+  source: "session-usage";
+  /** ISO timestamp the underlying rows were read. */
+  asOf: string;
+  /** The timezone the windows are aligned to. */
+  timezone: "UTC";
+  /** The current UTC calendar day, so far. */
+  day: UsageWindow;
+  /** The current UTC calendar month, so far. */
+  month: UsageWindow;
+  /** Per-model breakdown of the day window, largest first. */
+  models: ModelUsage[];
+  /** True when a cap dropped model rows. */
+  truncated: boolean;
+  /**
+   * How many per-agent usage stores were summed into this summary.
+   *
+   * Null when the count was not available. A host that runs more than one
+   * agent store is visible here, so a combined figure is never mistaken for
+   * a single agent's figure.
+   */
+  agentDatabases: number | null;
+  /**
+   * Usage rows that carry no timestamp and are therefore excluded from
+   * both windows. Null when the count was not available.
+   */
+  untimedRows: number | null;
 }
 
 /**

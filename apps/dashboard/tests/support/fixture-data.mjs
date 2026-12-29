@@ -89,6 +89,91 @@ function tokens(overrides = {}) {
 }
 
 /**
+ * A usage block, shaped like the real one (packages/shared/src/snapshot.ts).
+ *
+ * The fixture deliberately covers the three states the dashboard has to
+ * tell apart:
+ *
+ *   alpha   — a complete, fully priced report
+ *   bravo   — priced only in part, so the amount is a lower bound
+ *   charlie — the cost could not be determined at all: the amount is null
+ *             and the coverage is "unknown". It must render as an em dash,
+ *             never as "$0.00"
+ *   delta   — no observation at all, so no usage block exists
+ */
+function usage({
+  asOf,
+  dayTotal,
+  monthTotal,
+  dayCost,
+  monthCost,
+  coverage = "complete",
+  monthCoverage = coverage,
+  dayCostAmount = dayCost,
+  monthCostAmount = monthCost,
+  agentDatabases = 1,
+} = {}) {
+  const window = (period, total, cost, costCoverage, costAmount) => ({
+    period,
+    startAt: period === "day"
+      ? "2026-12-29T00:00:00.000Z"
+      : "2026-12-01T00:00:00.000Z",
+    endAt: period === "day"
+      ? "2026-12-30T00:00:00.000Z"
+      : "2027-01-01T00:00:00.000Z",
+    tokens: {
+      input: Math.round(total * 0.25),
+      output: Math.round(total * 0.1),
+      cacheRead: Math.round(total * 0.6),
+      cacheWrite: Math.round(total * 0.05),
+      total,
+    },
+    cost: {
+      amount: costAmount,
+      currency: "USD",
+      basis: "runtime-estimated",
+      coverage: costCoverage,
+      missingCostEntries: costCoverage === "partial" ? 3 : 0,
+      cacheUnmeasuredInputTokens: 0,
+    },
+    calls: 12,
+  });
+
+  return {
+    source: "session-usage",
+    asOf,
+    timezone: "UTC",
+    day: window("day", dayTotal, dayCost, coverage, dayCostAmount),
+    month: window("month", monthTotal, monthCost, monthCoverage, monthCostAmount),
+    models: [
+      {
+        provider: "openai",
+        model: "gpt-fixture",
+        tokens: {
+          input: Math.round(dayTotal * 0.25),
+          output: Math.round(dayTotal * 0.1),
+          cacheRead: Math.round(dayTotal * 0.6),
+          cacheWrite: Math.round(dayTotal * 0.05),
+          total: dayTotal,
+        },
+        cost: {
+          amount: dayCostAmount,
+          currency: "USD",
+          basis: "runtime-estimated",
+          coverage,
+          missingCostEntries: coverage === "partial" ? 3 : 0,
+          cacheUnmeasuredInputTokens: 0,
+        },
+        calls: 12,
+      },
+    ],
+    truncated: false,
+    agentDatabases,
+    untimedRows: 0,
+  };
+}
+
+/**
  * Build the whole fixture, relative to `nowMs`.
  *
  * @param {number} [nowMs] wall clock the fixture is anchored to
@@ -141,7 +226,18 @@ export function buildFixtureData(nowMs = Date.now()) {
       jobs: alphaJobs(false, null),
       gateway: gateway({ lastSuccessAt: t(-180_000) }),
       resources: resources(),
-      tokens: tokens(),
+      tokens: tokens({
+        totalTokens: 310931104,
+        costUsd: 15.18203822,
+        source: "reported",
+        usage: usage({
+          asOf: t(-30_000),
+          dayTotal: 310931104,
+          monthTotal: 1840468890,
+          dayCost: 15.18203822,
+          monthCost: 67.6431,
+        }),
+      }),
       logs: [],
       errorReason: null,
     },
@@ -162,7 +258,20 @@ export function buildFixtureData(nowMs = Date.now()) {
       jobs: alphaJobs(true, 45_000),
       gateway: gateway({ lastSuccessAt: t(-120_000) }),
       resources: resources(),
-      tokens: tokens(),
+      tokens: tokens({
+        totalTokens: 122018213,
+        costUsd: 5.52737526,
+        source: "reported",
+        usage: usage({
+          asOf: t(-120_000),
+          dayTotal: 122018213,
+          monthTotal: 122018213,
+          dayCost: 5.52737526,
+          monthCost: 5.52737526,
+          coverage: "partial",
+          monthCoverage: "partial",
+        }),
+      }),
       logs: [],
       errorReason: null,
     },
@@ -183,7 +292,18 @@ export function buildFixtureData(nowMs = Date.now()) {
       jobs: alphaJobs(true, 90_000),
       gateway: gateway({ lastSuccessAt: t(-30_000) }),
       resources: resources(),
-      tokens: tokens(),
+      tokens: tokens({
+        totalTokens: 310931104,
+        costUsd: 15.18203822,
+        source: "reported",
+        usage: usage({
+          asOf: t(-30_000),
+          dayTotal: 310931104,
+          monthTotal: 1840468890,
+          dayCost: 15.18203822,
+          monthCost: 67.6431,
+        }),
+      }),
       logs: [],
       errorReason: null,
     },
@@ -217,7 +337,20 @@ export function buildFixtureData(nowMs = Date.now()) {
       ],
       gateway: gateway({ lastSuccessAt: t(-10_000) }),
       resources: resources(),
-      tokens: tokens(),
+      tokens: tokens({
+        totalTokens: 84000000,
+        costUsd: 3.25,
+        source: "reported",
+        usage: usage({
+          asOf: t(-10_000),
+          dayTotal: 84000000,
+          monthTotal: 402000000,
+          dayCost: 3.25,
+          monthCost: 14.5,
+          coverage: "partial",
+          monthCoverage: "partial",
+        }),
+      }),
       logs: [],
       errorReason: null,
     },
@@ -251,7 +384,22 @@ export function buildFixtureData(nowMs = Date.now()) {
       ],
       gateway: gateway({ lastSuccessAt: t(-600_000) }),
       resources: resources(),
-      tokens: tokens(),
+      tokens: tokens({
+        totalTokens: 45000000,
+        costUsd: null,
+        source: "reported",
+        usage: usage({
+          asOf: t(-600_000),
+          dayTotal: 45000000,
+          monthTotal: 210000000,
+          dayCost: 0,
+          monthCost: 0,
+          coverage: "unknown",
+          monthCoverage: "unknown",
+          dayCostAmount: null,
+          monthCostAmount: null,
+        }),
+      }),
       logs: [],
       errorReason: null,
     },

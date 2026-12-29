@@ -38,7 +38,9 @@ from __future__ import annotations
 
 import json
 import datetime
+import glob
 import hashlib
+import re
 import stat
 import os
 import socket
@@ -358,6 +360,363 @@ def read_readyz() -> dict:
 # --------------------------------------------------------------------------
 
 
+# --------------------------------------------------------------------------
+# session usage (read-only)
+# --------------------------------------------------------------------------
+#
+# The runtime keeps its own per-agent usage store with the measured token
+# counters and the runtime's cost counters. The four SELECTs below are kept
+# byte-identical with `usage_readonly.py` (the local helper) by
+# `test/usage-helper-sync.test.ts`, so a host read over SSH reports exactly
+# the same numbers as the same host read locally.
+#
+# A host with no usage store reports no usage at all ("usage": null). It is
+# never reported as zero, and a cost that could not be determined stays
+# null.
+
+USAGE_QUARTER_AGGREGATE = (
+    "SELECT SUM(input), SUM(output), SUM(cache_read), SUM(cache_write),"
+    " SUM(total_tokens), SUM(total_cost), SUM(missing_cost_entries),"
+    " SUM(cache_unmeasured_input), COUNT(*) FROM session_usage_quarters"
+    " WHERE quarter_time >= ? AND quarter_time < ?"
+)
+
+USAGE_MODEL_AGGREGATE = (
+    "SELECT provider, model, SUM(input), SUM(output), SUM(cache_read),"
+    " SUM(cache_write), SUM(total_tokens), SUM(total_cost),"
+    " SUM(missing_cost_entries), SUM(cache_unmeasured_input), SUM(calls)"
+    " FROM session_usage_models WHERE quarter_time >= ? AND quarter_time < ?"
+    " GROUP BY provider, model ORDER BY SUM(total_tokens) DESC LIMIT ?"
+)
+
+USAGE_CALL_AGGREGATE = (
+    "SELECT SUM(calls) FROM session_usage_models"
+    " WHERE quarter_time >= ? AND quarter_time < ?"
+)
+
+USAGE_UNTIMED_COUNT = (
+    "SELECT COUNT(*) FROM session_usage_quarters WHERE quarter_time = -1"
+)
+
+USAGE_MAX_MODELS = 20
+USAGE_MAX_AGENT_DBS = 8
+
+
+def usage_iso_ms(ms: int) -> str:
+    """An ISO 8601 UTC timestamp."""
+    return (
+        datetime.datetime.fromtimestamp(ms / 1000.0, datetime.timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def usage_window_bounds(now_ms: int):
+    """The current UTC calendar day and month, as half-open millisecond ranges."""
+    now = datetime.datetime.fromtimestamp(now_ms / 1000.0, datetime.timezone.utc)
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    if now.month == 12:
+        month_end = datetime.datetime(now.year + 1, 1, 1, tzinfo=datetime.timezone.utc)
+    else:
+        month_end = datetime.datetime(now.year, now.month + 1, 1, tzinfo=datetime.timezone.utc)
+    return (
+        int(day_start.timestamp() * 1000),
+        int((day_start + datetime.timedelta(days=1)).timestamp() * 1000),
+        int(month_start.timestamp() * 1000),
+        int(month_end.timestamp() * 1000),
+    )
+
+
+def usage_number(value):
+    """A finite float, or None. Never turns an unknown into a zero."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+        if number != number or number in (float("inf"), float("-inf")):
+            return None
+        return number
+    return None
+
+
+def usage_sum_or_unknown(value, count):
+    """Zero for an empty window; unknown when the column was not measured."""
+    if count == 0:
+        return 0.0
+    return usage_number(value)
+
+
+def usage_coverage(missing, unmeasured):
+    """Whether the window's usage could be priced completely."""
+    if missing is None and unmeasured is None:
+        return "unknown"
+    if missing == 0 and unmeasured == 0:
+        return "complete"
+    return "partial"
+
+
+def usage_cost(amount, missing, unmeasured):
+    """The cost block for a window."""
+    return {
+        "amount": amount,
+        "currency": "USD",
+        "basis": "runtime-estimated",
+        "coverage": usage_coverage(missing, unmeasured),
+        "missingCostEntries": None if missing is None else int(missing),
+        "cacheUnmeasuredInputTokens": None if unmeasured is None else unmeasured,
+    }
+
+
+def usage_tokens(inp, out, cache_read, cache_write, total):
+    """The token block for a window."""
+    return {
+        "input": inp,
+        "output": out,
+        "cacheRead": cache_read,
+        "cacheWrite": cache_write,
+        "total": total,
+    }
+
+
+def usage_text(value):
+    """A non-empty string, or None."""
+    if isinstance(value, str) and value.strip():
+        return value[:120]
+    return None
+
+
+def usage_window(period, start_ms, end_ms, row, calls):
+    """Map one aggregate row onto a window."""
+    (
+        inp,
+        out,
+        cache_read,
+        cache_write,
+        total,
+        cost,
+        missing,
+        unmeasured,
+        count,
+    ) = row
+    return {
+        "period": period,
+        "startAt": usage_iso_ms(start_ms),
+        "endAt": usage_iso_ms(end_ms),
+        "tokens": usage_tokens(
+            usage_sum_or_unknown(inp, count),
+            usage_sum_or_unknown(out, count),
+            usage_sum_or_unknown(cache_read, count),
+            usage_sum_or_unknown(cache_write, count),
+            usage_sum_or_unknown(total, count),
+        ),
+        "cost": usage_cost(
+            usage_sum_or_unknown(cost, count),
+            usage_sum_or_unknown(missing, count),
+            usage_sum_or_unknown(unmeasured, count),
+        ),
+        "calls": calls,
+    }
+
+
+def usage_agent_databases():
+    """Discover the per-agent stores on this host."""
+    found = []
+    state_db = state_db_path()
+    try:
+        if os.path.exists(state_db):
+            uri = "file:" + state_db.replace("?", "%3f").replace("#", "%23") + "?mode=ro"
+            con = sqlite3.connect(uri, uri=True, timeout=SQLITE_TIMEOUT_S)
+            try:
+                con.execute("PRAGMA query_only=ON")
+                root = os.path.dirname(os.path.dirname(os.path.abspath(state_db)))
+                for (path,) in con.execute(
+                    "SELECT path FROM agent_databases ORDER BY agent_id LIMIT ?",
+                    (USAGE_MAX_AGENT_DBS,),
+                ):
+                    if not isinstance(path, str) or not path:
+                        continue
+                    candidate = path if os.path.isabs(path) else os.path.join(root, path)
+                    if os.path.isfile(candidate):
+                        found.append(candidate)
+            finally:
+                con.close()
+    except Exception:
+        found = []
+    if not found:
+        agents_root = os.path.join(home(), ".openclaw", "agents")
+        try:
+            for candidate in sorted(
+                glob.glob(os.path.join(agents_root, "*", "agent", "*.sqlite"))
+            )[:USAGE_MAX_AGENT_DBS]:
+                if os.path.isfile(candidate):
+                    found.append(candidate)
+        except Exception:
+            pass
+    return found
+
+
+def usage_read(db_path: str, now_ms: int):
+    """Read one agent store's day and month usage."""
+    day_start, day_end, month_start, month_end = usage_window_bounds(now_ms)
+    uri = "file:" + db_path.replace("?", "%3f").replace("#", "%23") + "?mode=ro"
+    con = sqlite3.connect(uri, uri=True, timeout=SQLITE_TIMEOUT_S)
+    try:
+        con.execute("PRAGMA query_only=ON")
+        day_row = con.execute(USAGE_QUARTER_AGGREGATE, (day_start, day_end)).fetchone()
+        month_row = con.execute(USAGE_QUARTER_AGGREGATE, (month_start, month_end)).fetchone()
+        day_calls = usage_number(
+            con.execute(USAGE_CALL_AGGREGATE, (day_start, day_end)).fetchone()[0]
+        )
+        month_calls = usage_number(
+            con.execute(USAGE_CALL_AGGREGATE, (month_start, month_end)).fetchone()[0]
+        )
+        model_rows = con.execute(
+            USAGE_MODEL_AGGREGATE, (day_start, day_end, USAGE_MAX_MODELS + 1)
+        ).fetchall()
+        untimed = con.execute(USAGE_UNTIMED_COUNT).fetchone()[0]
+    finally:
+        con.close()
+    return day_row, month_row, day_calls, month_calls, model_rows, untimed
+
+
+def usage_build(db_path: str, now_ms: int):
+    """Build the usage payload for one agent store."""
+    (
+        day_row,
+        month_row,
+        day_calls,
+        month_calls,
+        model_rows,
+        untimed,
+    ) = usage_read(db_path, now_ms)
+    day_start, day_end, month_start, month_end = usage_window_bounds(now_ms)
+    models = []
+    for row in model_rows[:USAGE_MAX_MODELS]:
+        (
+            provider,
+            model,
+            inp,
+            out,
+            cache_read,
+            cache_write,
+            total,
+            cost,
+            missing,
+            unmeasured,
+            calls,
+        ) = row
+        models.append(
+            {
+                "provider": usage_text(provider),
+                "model": usage_text(model),
+                "tokens": usage_tokens(
+                    usage_sum_or_unknown(inp, 1),
+                    usage_sum_or_unknown(out, 1),
+                    usage_sum_or_unknown(cache_read, 1),
+                    usage_sum_or_unknown(cache_write, 1),
+                    usage_sum_or_unknown(total, 1),
+                ),
+                "cost": usage_cost(
+                    usage_sum_or_unknown(cost, 1),
+                    usage_sum_or_unknown(missing, 1),
+                    usage_sum_or_unknown(unmeasured, 1),
+                ),
+                "calls": usage_number(calls),
+            }
+        )
+    return {
+        "day": usage_window("day", day_start, day_end, day_row, day_calls),
+        "month": usage_window("month", month_start, month_end, month_row, month_calls),
+        "models": models,
+        "truncated": len(model_rows) > USAGE_MAX_MODELS,
+        "untimedRows": int(untimed) if untimed is not None else None,
+    }
+
+
+def usage_merge(target, other):
+    """Fold a second agent store's usage into the first."""
+    for window in ("day", "month"):
+        first = target[window]
+        second = other[window]
+        for key in ("input", "output", "cacheRead", "cacheWrite", "total"):
+            if first["tokens"][key] is None or second["tokens"][key] is None:
+                first["tokens"][key] = None
+            else:
+                first["tokens"][key] += second["tokens"][key]
+        for key in ("amount", "missingCostEntries", "cacheUnmeasuredInputTokens"):
+            if first["cost"][key] is None or second["cost"][key] is None:
+                first["cost"][key] = None
+            else:
+                first["cost"][key] += second["cost"][key]
+        first["cost"]["coverage"] = usage_coverage(
+            first["cost"]["missingCostEntries"],
+            first["cost"]["cacheUnmeasuredInputTokens"],
+        )
+        if first["calls"] is None or second["calls"] is None:
+            first["calls"] = None
+        else:
+            first["calls"] += second["calls"]
+    target["truncated"] = target["truncated"] or other["truncated"]
+    if target["untimedRows"] is None or other["untimedRows"] is None:
+        target["untimedRows"] = None
+    else:
+        target["untimedRows"] += other["untimedRows"]
+    merged = list(target["models"])
+    for model in other["models"]:
+        for existing in merged:
+            if (
+                existing["provider"] == model["provider"]
+                and existing["model"] == model["model"]
+            ):
+                for key in ("input", "output", "cacheRead", "cacheWrite", "total"):
+                    if existing["tokens"][key] is None or model["tokens"][key] is None:
+                        existing["tokens"][key] = None
+                    else:
+                        existing["tokens"][key] += model["tokens"][key]
+                if existing["cost"]["amount"] is None or model["cost"]["amount"] is None:
+                    existing["cost"]["amount"] = None
+                else:
+                    existing["cost"]["amount"] += model["cost"]["amount"]
+                if existing["calls"] is None or model["calls"] is None:
+                    existing["calls"] = None
+                else:
+                    existing["calls"] += model["calls"]
+                break
+        else:
+            merged.append(model)
+    merged.sort(
+        key=lambda m: m["tokens"]["total"] if m["tokens"]["total"] is not None else -1,
+        reverse=True,
+    )
+    target["models"] = merged
+
+
+def read_usage(now_ms: int):
+    """Read this host's usage. Returns (usage, error_label)."""
+    try:
+        paths = usage_agent_databases()
+        if not paths:
+            return None, "usage store not found"
+        usage = None
+        for path in paths:
+            part = usage_build(path, now_ms)
+            if usage is None:
+                usage = part
+            else:
+                usage_merge(usage, part)
+        usage["source"] = "session-usage"
+        usage["asOf"] = usage_iso_ms(now_ms)
+        usage["timezone"] = "UTC"
+        usage["agentDatabases"] = len(paths)
+        return usage, None
+    except Exception as exc:
+        message = re.sub(r"/[\w./@+-]{2,}", "<path>", str(exc))
+        message = " ".join(message.split())
+        return None, (type(exc).__name__ + ": " + message)[:MAX_ERROR]
+
+
+
 def short_error(exc: BaseException, db_path: str) -> str:
     """A short, path-free label for a failure."""
     return "cron state read failed"
@@ -410,7 +769,16 @@ def read_log_summary():
         except (ValueError,TypeError,AttributeError):continue
     return list(groups.values())
 
-def envelope(now_ms: int, jobs, truncated: bool, gateway: dict, resources: dict, error):
+def envelope(
+    now_ms: int,
+    jobs,
+    truncated: bool,
+    gateway: dict,
+    resources: dict,
+    error,
+    usage=None,
+    usage_error=None,
+):
     return {
         "ok": error is None,
         "readAtMs": now_ms,
@@ -421,6 +789,8 @@ def envelope(now_ms: int, jobs, truncated: bool, gateway: dict, resources: dict,
         "gateway": gateway,
         "resources": resources,
         "logs": read_log_summary(),
+        "usage": usage,
+        "usageError": usage_error,
         "error": error,
     }
 
@@ -450,7 +820,8 @@ def main() -> int:
     cpu = read_cpu()
     resources["cpuPercent"] = cpu
 
-    payload = envelope(now_ms, jobs, truncated, gateway, resources, error)
+    usage, usage_error = read_usage(now_ms)
+    payload = envelope(now_ms, jobs, truncated, gateway, resources, error, usage, usage_error)
     payload, encoded = fit_bytes(payload, MAX_BYTES)
     sys.stdout.write(encoded)
     return 0

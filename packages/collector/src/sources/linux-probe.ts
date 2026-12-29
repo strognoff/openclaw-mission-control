@@ -34,6 +34,13 @@ import type { GatewaySummary, ResourceSummary, TokenSummary } from "@openclaw-mc
 import { LogTailReader } from "../log-tail.js";
 import { defaultCronDbPath, defaultCronScriptPath, readCronJobs } from "./cron-sqlite.js";
 import {
+  defaultUsageAgentsRoot,
+  defaultUsageRun,
+  defaultUsageScriptPath,
+  defaultUsageStateDbPath,
+  readUsage,
+} from "./usage-sqlite.js";
+import {
   GatewayProbe,
   GATEWAY_CONFIG_PATH,
   GATEWAY_PROBE_TIMEOUT_MS,
@@ -69,6 +76,18 @@ export interface LinuxProbeOptions {
   gatewayConfigPath?: string;
   /** Timeout for one gateway probe call. */
   gatewayTimeoutMs?: number;
+  /** Path to the OpenClaw state database, used to discover agent stores. */
+  usageStateDbPath?: string;
+  /** Fallback directory scanned for agent stores. */
+  usageAgentsRoot?: string;
+  /** Path to the bundled read-only usage helper. */
+  usageScriptPath?: string;
+  /** Row cap for the per-model usage breakdown. */
+  usageMaxModels?: number;
+  /** Byte cap for the usage helper's output. */
+  usageMaxBytes?: number;
+  /** Injectable exec for the usage helper (tests). */
+  usageRun?: (bin: string, args: string[], timeoutMs: number) => Promise<string>;
   /** Injectable exec (tests). */
   run?: (bin: string, args: string[], timeoutMs: number) => Promise<string>;
 }
@@ -111,6 +130,12 @@ export class LinuxProbe implements LocalProbe {
     timeoutMs: number;
   };
   private readonly run: (b: string, a: string[], t: number) => Promise<string>;
+  private readonly usageStateDbPath: string;
+  private readonly usageAgentsRoot: string;
+  private readonly usageScriptPath: string;
+  private readonly usageMaxModels: number | undefined;
+  private readonly usageMaxBytes: number | undefined;
+  private readonly usageRun: (b: string, a: string[], t: number) => Promise<string>;
   private readonly readers = new Map<string, LogTailReader>();
   private versionCache: string | null | undefined;
   private prevCpu: { idle: number; total: number } | null = null;
@@ -132,6 +157,12 @@ export class LinuxProbe implements LocalProbe {
       timeoutMs: opts.gatewayTimeoutMs ?? GATEWAY_PROBE_TIMEOUT_MS,
     };
     this.run = opts.run ?? defaultRun;
+    this.usageStateDbPath = opts.usageStateDbPath ?? defaultUsageStateDbPath();
+    this.usageAgentsRoot = opts.usageAgentsRoot ?? defaultUsageAgentsRoot();
+    this.usageScriptPath = opts.usageScriptPath ?? defaultUsageScriptPath();
+    this.usageMaxModels = opts.usageMaxModels;
+    this.usageMaxBytes = opts.usageMaxBytes;
+    this.usageRun = opts.usageRun ?? ((bin, args, timeoutMs) => defaultUsageRun(bin, args, timeoutMs));
   }
 
   hostname(): string {
@@ -213,9 +244,38 @@ export class LinuxProbe implements LocalProbe {
   }
 
   async tokens(): Promise<TokenSummary | null> {
-    // No trustworthy token/cost aggregate is exposed by the local runtime.
-    // Reporting unavailable is correct; inventing a number is not.
-    return { totalTokens: null, costUsd: null, source: "unavailable" };
+    // The runtime's own session usage store is the only honest source for
+    // token/cost here: it holds measured token counters and the runtime's
+    // own cost counters. A host without that store reports "unavailable" —
+    // never a zero, and never a number derived from another signal.
+    try {
+      const result = await readUsage(
+        {
+          stateDbPath: this.usageStateDbPath,
+          agentsRoot: this.usageAgentsRoot,
+          scriptPath: this.usageScriptPath,
+          pythonBin: this.pythonBin,
+          maxModels: this.usageMaxModels,
+          maxBytes: this.usageMaxBytes,
+          run: this.usageRun,
+        },
+        Date.now(),
+      );
+      const usage = result.usage;
+      if (!usage) {
+        return { totalTokens: null, costUsd: null, source: "unavailable", usage: null };
+      }
+      // The legacy single-number fields carry the current UTC day's totals;
+      // the usage block carries the full picture.
+      return {
+        totalTokens: usage.day.tokens.total,
+        costUsd: usage.day.cost.amount,
+        source: "reported",
+        usage,
+      };
+    } catch {
+      return { totalTokens: null, costUsd: null, source: "unavailable", usage: null };
+    }
   }
 
   async logLines(): Promise<string[]> {

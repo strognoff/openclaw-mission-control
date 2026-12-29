@@ -44,8 +44,14 @@ import { fileURLToPath } from "node:url";
 
 import { projectSnapshot } from "../allowlist.js";
 import { deriveAgentStatus, mapCronJob } from "./local-source.js";
+import { normaliseUsage, USAGE_MAX_MODELS } from "./usage-sqlite.js";
 import type { PollContext, SourceAdapter } from "../types.js";
-import type { AgentSnapshot, GatewaySummary, ResourceSummary } from "@openclaw-mc/shared";
+import type {
+  AgentSnapshot,
+  GatewaySummary,
+  ResourceSummary,
+  UsageSummary,
+} from "@openclaw-mc/shared";
 
 /** The fixed remote command. It takes the script on stdin, never argv. */
 export const SSH_REMOTE_COMMAND = "python3 -";
@@ -497,6 +503,7 @@ export function parseRemoteEnvelope(
   truncated: boolean;
   gateway: Record<string, unknown> | null;
   resources: Record<string, unknown> | null;
+  usage: UsageSummary | null;
   hostname: string | null;
   platform: string | null;
   error: string | null;
@@ -508,6 +515,7 @@ export function parseRemoteEnvelope(
     truncated: false,
     gateway: null,
     resources: null,
+    usage: null,
     hostname: null,
     platform: null,
     error,
@@ -526,6 +534,10 @@ export function parseRemoteEnvelope(
 
   const gateway = isPlainObject(parsed.gateway) ? parsed.gateway : null;
   const resources = isPlainObject(parsed.resources) ? parsed.resources : null;
+  // The remote host's own usage store, read by the same read-only helper
+  // it runs for cron. A host with no usage store reports no usage at all,
+  // which is never the same as reporting zero.
+  const usage = normaliseUsage(parsed.usage, USAGE_MAX_MODELS);
   const jobs = Array.isArray(parsed.jobs) ? parsed.jobs : [];
   const error =
     typeof parsed.error === "string" && parsed.error.length > 0
@@ -539,6 +551,7 @@ export function parseRemoteEnvelope(
     truncated: parsed.truncated === true,
     gateway,
     resources,
+    usage,
     hostname: typeof parsed.hostname === "string" ? parsed.hostname : null,
     platform: typeof parsed.platform === "string" ? parsed.platform : null,
     error,
@@ -767,7 +780,14 @@ export class SshSource implements SourceAdapter {
       jobs,
       gateway,
       resources,
-      tokens: null,
+      tokens: envelope.usage
+        ? {
+            totalTokens: envelope.usage.day.tokens.total,
+            costUsd: envelope.usage.day.cost.amount,
+            source: "reported",
+            usage: envelope.usage,
+          }
+        : { totalTokens: null, costUsd: null, source: "unavailable", usage: null },
       logs: envelope.logs,
       collectedAt,
       health: decision.health,

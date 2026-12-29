@@ -18,3 +18,5 @@ apps/api/prisma/dev.db-journal
 *.tgz
 .npm
 .pnpm-store
+__pycache__
+*.pyc

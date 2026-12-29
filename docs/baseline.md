@@ -45,6 +45,31 @@ Options for Orion's review:
 
 Until this is resolved, the collector must not run at a 60 s cadence.
 
+## Token/cost read added by the usage feature
+
+The token/cost read is part of the same poll and costs, measured on the same
+host on 2026-12-29 (median of seven runs against a 525,545,472-byte agent
+store):
+
+| Statement | Time |
+| --- | --- |
+| quarters aggregate, day | 0.229 ms |
+| quarters aggregate, month | 1.415 ms |
+| calls aggregate, day | 0.051 ms |
+| calls aggregate, month | 0.330 ms |
+| models aggregate + group, day | 0.670 ms |
+| untimed row count | 0.005 ms |
+| `agent_databases` discovery lookup | 0.005 ms |
+| **total SQL per agent store per poll** | **≈ 2.7 ms** |
+
+The whole helper, interpreter start-up included, takes 0.04–0.05 s of wall
+clock. At a 60 s cadence that is roughly a 0.08% duty cycle on one core.
+The aggregates run as covering-index range scans
+(`session_usage_quarters_by_time`, `session_usage_models_by_time`).
+
+This does not change the blocker above: the `openclaw gateway status`
+subprocess still dominates the poll's wall time by two orders of magnitude.
+
 ## Baseline vs gateway/cron latency
 
 The heartbeat's own cadence is ~30 min and a heartbeat tick's day-log

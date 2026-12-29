@@ -65,10 +65,63 @@ export const resourceSummarySchema = z.object({
   diskTotalBytes: nullableNumber,
 });
 
+const usageTokenCountsSchema = z.object({
+  input: nullableNumber,
+  output: nullableNumber,
+  cacheRead: nullableNumber,
+  cacheWrite: nullableNumber,
+  total: nullableNumber,
+});
+
+export const usageCostSchema = z.object({
+  amount: nullableNumber,
+  currency: z.literal("USD"),
+  basis: z.literal("runtime-estimated"),
+  coverage: z.enum(["complete", "partial", "unknown"]),
+  missingCostEntries: nullableNumber,
+  cacheUnmeasuredInputTokens: nullableNumber,
+});
+
+export const usageWindowSchema = z.object({
+  period: z.enum(["day", "month"]),
+  startAt: z.string().datetime(),
+  endAt: z.string().datetime(),
+  tokens: usageTokenCountsSchema,
+  cost: usageCostSchema,
+  calls: nullableNumber,
+});
+
+export const modelUsageSchema = z.object({
+  provider: z.string().max(120).nullable(),
+  model: z.string().max(120).nullable(),
+  tokens: usageTokenCountsSchema,
+  cost: usageCostSchema,
+  calls: nullableNumber,
+});
+
+/**
+ * The detailed usage block.
+ *
+ * Optional and nullable so that snapshots stored before the usage feature
+ * existed still validate against this schema.
+ */
+export const usageSummarySchema = z.object({
+  source: z.literal("session-usage"),
+  asOf: z.string().datetime(),
+  timezone: z.literal("UTC"),
+  day: usageWindowSchema,
+  month: usageWindowSchema,
+  models: z.array(modelUsageSchema).max(20),
+  truncated: z.boolean(),
+  agentDatabases: nullableNumber,
+  untimedRows: nullableNumber,
+});
+
 export const tokenSummarySchema = z.object({
   totalTokens: nullableNumber,
   costUsd: nullableNumber,
   source: z.enum(["reported", "unavailable"]),
+  usage: usageSummarySchema.nullable().optional(),
 });
 
 export const logSummarySchema = z.object({
