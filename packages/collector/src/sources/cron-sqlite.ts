@@ -133,6 +133,10 @@ function normaliseRow(raw: unknown): Record<string, unknown> | null {
       lastRunAtMs: num(state.lastRunAtMs),
       nextRunAtMs: num(state.nextRunAtMs),
       lastDurationMs: num(state.lastDurationMs),
+      // Start of the in-flight run, when there is one. The elapsed time
+      // is measured by the mapper from this timestamp, so the previous
+      // run's duration is never overwritten.
+      runningAtMs: num(state.runningAtMs),
     },
   };
 }

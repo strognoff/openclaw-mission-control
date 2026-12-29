@@ -19,6 +19,7 @@
 import { sanitise, AGENT_STATUSES } from "@openclaw-mc/shared";
 import type {
   AgentSnapshot,
+  GatewaySource,
   GatewaySummary,
   JobSummary,
   LogSummary,
@@ -102,6 +103,7 @@ function projectJob(raw: unknown): JobSummary | null {
     lastRunAt: safeIso(raw.lastRunAt),
     nextRunAt: safeIso(raw.nextRunAt),
     lastDurationMs: safeNumber(raw.lastDurationMs),
+    activeDurationMs: safeNumber(raw.activeDurationMs),
     errorReason: safeString(raw.errorReason, MAX_ERROR),
   };
 }
@@ -117,13 +119,48 @@ function projectJobs(raw: unknown): JobSummary[] {
   return out;
 }
 
+/** Bounded list of short, sanitised labels. */
+function projectLabels(raw: unknown, max: number): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (out.length >= max) break;
+    const label = safeString(item, 80);
+    if (label) out.push(label);
+  }
+  return out;
+}
+
+const GATEWAY_SOURCES: readonly GatewaySource[] = [
+  "readyz",
+  "health",
+  "systemd",
+  "unavailable",
+];
+
 function projectGateway(raw: unknown): GatewaySummary | null {
   if (!isPlainObject(raw)) return null;
+  const source = safeString(raw.source, 16);
   return {
     status: safeString(raw.status, MAX_LABEL),
     lastSuccessAt: safeIso(raw.lastSuccessAt),
     version: safeString(raw.version, MAX_LABEL),
     uptimeSeconds: safeNumber(raw.uptimeSeconds),
+    ready: typeof raw.ready === "boolean" ? raw.ready : null,
+    coreReady: typeof raw.coreReady === "boolean" ? raw.coreReady : null,
+    failing: projectLabels(raw.failing, 10),
+    source:
+      source && (GATEWAY_SOURCES as readonly string[]).includes(source)
+        ? (source as GatewaySource)
+        : "unavailable",
+    eventLoopDelayP99Ms: safeNumber(raw.eventLoopDelayP99Ms),
+    eventLoopDelayMaxMs: safeNumber(raw.eventLoopDelayMaxMs),
+    cpuCoreRatio: safeNumber(raw.cpuCoreRatio),
+    mainThreadCoreRatio: safeNumber(raw.mainThreadCoreRatio),
+    workerCoreRatio: safeNumber(raw.workerCoreRatio),
+    hostCpuUtilization: safeNumber(raw.hostCpuUtilization),
+    unitState: safeString(raw.unitState, 32),
+    recentCrashCount: safeNumber(raw.recentCrashCount),
   };
 }
 

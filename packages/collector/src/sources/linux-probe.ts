@@ -2,12 +2,27 @@
  * OpenClaw Mission Control — collector: default Linux local probe.
  *
  * Reads the local host through documented, read-only interfaces:
- *  - the OpenClaw CLI for scheduled jobs and gateway health,
+ *  - the OpenClaw state database for scheduled jobs (bounded, read-only),
+ *  - the gateway's own loopback readiness endpoint for gateway health,
+ *  - passive systemd/OS state for the gateway process,
  *  - /proc and statvfs for host resources,
  *  - an incremental tail of the gateway day log.
  *
- * Every external call is bounded (timeout + output cap) so a wedged CLI
- * cannot stall the collector. Nothing here writes, restarts or mutates.
+ * Every external call is bounded (timeout + output cap) so a wedged
+ * endpoint cannot stall the collector. Nothing here writes, restarts or
+ * mutates.
+ *
+ * On the gateway status CLI
+ * -------------------------
+ * There used to be an `openclaw gateway status` call here. It was
+ * removed: it cost ~4.06 s per poll and re-logged four operator advisories
+ * at ERROR level on every call, which added ~240 ERROR lines an hour to
+ * the gateway day log. The gateway publishes its own readiness on loopback
+ * (/readyz, /health), which costs ~1.3 ms and adds nothing to the log.
+ *
+ * There is deliberately NO fallback to the CLI: when the loopback probe
+ * cannot establish the gateway's state, the answer is "unknown" or
+ * "unreachable" — never a second CLI call that pollutes the log.
  */
 
 import { execFile } from "node:child_process";
@@ -18,7 +33,13 @@ import { join } from "node:path";
 import type { GatewaySummary, ResourceSummary, TokenSummary } from "@openclaw-mc/shared";
 import { LogTailReader } from "../log-tail.js";
 import { defaultCronDbPath, defaultCronScriptPath, readCronJobs } from "./cron-sqlite.js";
-import type { LocalProbe } from "./local-source.js";
+import {
+  GatewayProbe,
+  GATEWAY_CONFIG_PATH,
+  GATEWAY_PROBE_TIMEOUT_MS,
+  GATEWAY_UNIT,
+} from "./gateway-probe.js";
+import type { CronObservation, LocalProbe } from "./local-source.js";
 
 const CLI_TIMEOUT_MS = 15000;
 const CLI_MAX_BUFFER = 8 * 1024 * 1024;
@@ -38,6 +59,16 @@ export interface LinuxProbeOptions {
   cronMaxRows?: number;
   /** Byte cap for the cron helper's output. */
   cronMaxBytes?: number;
+  /** Loopback host for the gateway readiness endpoints. Default 127.0.0.1. */
+  gatewayHost?: string;
+  /** Gateway port. Read from the OpenClaw config when not given. */
+  gatewayPort?: number;
+  /** systemd user unit for the gateway. Default openclaw-gateway. */
+  gatewayUnit?: string;
+  /** Path of the OpenClaw config used to resolve the gateway port. */
+  gatewayConfigPath?: string;
+  /** Timeout for one gateway probe call. */
+  gatewayTimeoutMs?: number;
   /** Injectable exec (tests). */
   run?: (bin: string, args: string[], timeoutMs: number) => Promise<string>;
 }
@@ -64,29 +95,6 @@ export function defaultRun(
   });
 }
 
-/** Parse the text output of "openclaw gateway status". */
-export function parseGatewayStatus(text: string): GatewaySummary | null {
-  let status: string | null = null;
-  let version: string | null = null;
-  let healthy = false;
-  for (const line of text.split("\n")) {
-    const runtime = /^Runtime:\s*(\S+)/.exec(line);
-    if (runtime) status = runtime[1] ?? null;
-    const gwVersion = /^Gateway version:\s*(.+)$/.exec(line);
-    if (gwVersion) version = gwVersion[1]!.trim();
-    if (/^Connectivity check:\s*ok/.test(line)) healthy = true;
-  }
-  if (!status && !version) return null;
-  return {
-    status: healthy ? (status ?? "unknown") : (status ?? "unknown") + " (connectivity not ok)",
-    lastSuccessAt: null,
-    version,
-    // Uptime is not derivable from the status text; it stays unknown
-    // rather than being guessed.
-    uptimeSeconds: null,
-  };
-}
-
 export class LinuxProbe implements LocalProbe {
   private readonly logDir: string;
   private readonly bin: string;
@@ -95,10 +103,18 @@ export class LinuxProbe implements LocalProbe {
   private readonly pythonBin: string;
   private readonly cronMaxRows: number | undefined;
   private readonly cronMaxBytes: number | undefined;
+  private readonly gatewayOptions: {
+    host: string;
+    port?: number;
+    unit: string;
+    configPath: string;
+    timeoutMs: number;
+  };
   private readonly run: (b: string, a: string[], t: number) => Promise<string>;
   private readonly readers = new Map<string, LogTailReader>();
   private versionCache: string | null | undefined;
   private prevCpu: { idle: number; total: number } | null = null;
+  private gatewayProbe: GatewayProbe | null = null;
 
   constructor(opts: LinuxProbeOptions = {}) {
     this.logDir = opts.logDir ?? join(homedir(), ".openclaw", "logs");
@@ -108,6 +124,13 @@ export class LinuxProbe implements LocalProbe {
     this.pythonBin = opts.pythonBin ?? "python3";
     this.cronMaxRows = opts.cronMaxRows;
     this.cronMaxBytes = opts.cronMaxBytes;
+    this.gatewayOptions = {
+      host: opts.gatewayHost ?? "127.0.0.1",
+      port: opts.gatewayPort ?? 18789,
+      unit: opts.gatewayUnit ?? GATEWAY_UNIT,
+      configPath: opts.gatewayConfigPath ?? GATEWAY_CONFIG_PATH,
+      timeoutMs: opts.gatewayTimeoutMs ?? GATEWAY_PROBE_TIMEOUT_MS,
+    };
     this.run = opts.run ?? defaultRun;
   }
 
@@ -125,14 +148,14 @@ export class LinuxProbe implements LocalProbe {
       const out = await this.run(this.bin, ["--version"], CLI_TIMEOUT_MS);
       const line = out.split("\n").find((l) => l.trim().length > 0) ?? "";
       const m = /(\d{4}\.\d+\.\d+)/.exec(line);
-      this.versionCache = m ? m[1]! : line.trim().slice(0,  64) || null;
+      this.versionCache = m ? m[1]! : line.trim().slice(0, 64) || null;
     } catch {
       this.versionCache = null;
     }
     return this.versionCache;
   }
 
-  async cronJobs(nowMs: number = Date.now()): Promise<unknown[]> {
+  async cronJobs(nowMs: number = Date.now()): Promise<CronObservation> {
     // Read the runtime facts from the state database instead of shelling out
     // to the CLI: the read is bounded, read-only, and never touches
     // job_json, description or payload.
@@ -147,14 +170,27 @@ export class LinuxProbe implements LocalProbe {
       nowMs,
     );
     if (!result.ok) {
-      throw new Error(result.error ?? "cron read failed");
+      // A short, fixed label: the raw helper message can name a path.
+      throw new Error("cron read failed");
     }
-    return result.rows;
+    return { rows: result.rows, truncated: result.truncated };
   }
 
   async gateway(): Promise<GatewaySummary | null> {
-    const out = await this.run(this.bin, ["gateway", "status"], CLI_TIMEOUT_MS);
-    return parseGatewayStatus(out);
+    // The gateway's own loopback readiness document, plus passive
+    // systemd/OS state. No OpenClaw CLI, no credentials, no writes.
+    if (!this.gatewayProbe) {
+      this.gatewayProbe = new GatewayProbe({
+        host: this.gatewayOptions.host,
+        port: this.gatewayOptions.port,
+        unit: this.gatewayOptions.unit,
+        configPath: this.gatewayOptions.configPath,
+        timeoutMs: this.gatewayOptions.timeoutMs,
+        run: this.run,
+      });
+    }
+    const outcome = await this.gatewayProbe.read();
+    return outcome.summary;
   }
 
   async resources(): Promise<ResourceSummary> {

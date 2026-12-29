@@ -42,15 +42,42 @@ export interface JobSummary {
   lastRunAt: string | null;
   /** ISO timestamp of the next scheduled run, if known. */
   nextRunAt: string | null;
-  /** Duration of the last run in milliseconds, if known. */
+  /**
+   * Duration of the last completed run in milliseconds, if known.
+   *
+   * This always describes the PREVIOUS completed run, even while a new
+   * run is in flight — the in-flight run has its own field below.
+   */
   lastDurationMs: number | null;
+  /**
+   * How long the in-flight run has been going, measured at collection
+   * time. Null when no run was in flight.
+   *
+   * Kept separate from `lastDurationMs` so the previous run's duration
+   * is never overwritten by the current run's elapsed time.
+   */
+  activeDurationMs: number | null;
   /** Short redacted failure label, if any. */
   errorReason: string | null;
 }
 
+/** Which interface produced a gateway summary. */
+export type GatewaySource = "readyz" | "health" | "systemd" | "unavailable";
+
 /** Gateway-level health. */
 export interface GatewaySummary {
-  /** Coarse status word ("running", "stopped", ...). */
+  /**
+   * Coarse status word.
+   *
+   * "ready"      — the gateway answered and reported itself ready;
+   * "degraded"   — it answered, but something is wrong (not ready, a
+   *                failing subsystem, a degraded event loop, or a unit
+   *                that is not active);
+   * "unreachable"— loopback did not answer at all;
+   * "unknown"    — nothing usable was learned.
+   *
+   * It is never "ready" unless the gateway itself said so.
+   */
   status: string | null;
   /** ISO timestamp of the last known successful operation. */
   lastSuccessAt: string | null;
@@ -58,6 +85,30 @@ export interface GatewaySummary {
   version: string | null;
   /** Wall-clock uptime in seconds, if known. */
   uptimeSeconds: number | null;
+  /** Readiness verdict reported by the gateway, when known. */
+  ready: boolean | null;
+  /** Core readiness reported by the gateway, when known. */
+  coreReady: boolean | null;
+  /** Names of the failing subsystems, bounded and sanitised. */
+  failing: string[];
+  /** Which interface produced this summary. */
+  source: GatewaySource;
+  /** Event-loop delay p99 in ms, as reported by the gateway. */
+  eventLoopDelayP99Ms: number | null;
+  /** Event-loop delay max in ms, as reported by the gateway. */
+  eventLoopDelayMaxMs: number | null;
+  /** Gateway CPU as a fraction of one core (0..n), as reported. */
+  cpuCoreRatio: number | null;
+  /** Main-thread CPU share, as reported. */
+  mainThreadCoreRatio: number | null;
+  /** Worker-thread CPU share, as reported. */
+  workerCoreRatio: number | null;
+  /** Host CPU utilisation, as reported by the gateway. */
+  hostCpuUtilization: number | null;
+  /** Passive systemd unit state, when it was readable. */
+  unitState: string | null;
+  /** Number of crashes the gateway has recorded since boot. */
+  recentCrashCount: number | null;
 }
 
 /** Host resource usage. */

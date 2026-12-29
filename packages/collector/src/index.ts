@@ -10,3 +10,5 @@ export * from "./collector.js";
 export * from "./sources/local-source.js";
 export * from "./sources/remote-source.js";
 export * from "./sources/linux-probe.js";
+export * from "./sources/gateway-probe.js";
+export * from "./sources/cron-sqlite.js";

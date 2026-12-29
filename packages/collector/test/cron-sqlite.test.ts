@@ -134,13 +134,15 @@ describe("cron sqlite reader", () => {
     const running = result.rows.find((r) => r.id === "job-running")!;
     expect(running.status).toBe("running");
     const state = running.state as Record<string, unknown>;
-    expect(state.lastDurationMs).toBe(NOW - RUNNING_AT);
-    expect(state.lastRunAtMs).toBe(RUNNING_AT);
-    const mapped = mapCronJob(running)!;
+    expect(state.lastDurationMs).toBe(42);
+    expect(state.lastRunAtMs).toBe(1798500000000);
+    expect(state.runningAtMs).toBe(RUNNING_AT);
+    const mapped = mapCronJob(running,NOW)!;
     expect(mapped.running).toBe(true);
     expect(mapped.status).toBe("running");
     expect(mapped.errorReason).toBeNull();
-    expect(mapped.lastDurationMs).toBe(NOW - RUNNING_AT);
+    expect(mapped.lastDurationMs).toBe(42);
+    expect(mapped.activeDurationMs).toBe(NOW - RUNNING_AT);
   });
 
   it("keeps an idle job's own status, duration and failure label", async () => {
@@ -220,8 +222,9 @@ describe("LinuxProbe cron read", () => {
   it("reads the cron jobs from the state database", async () => {
     const probe = new LinuxProbe({ cronDbPath: db, cronScriptPath: defaultCronScriptPath() });
     const jobs = await probe.cronJobs(NOW);
-    expect(jobs).toHaveLength(4);
-    const mapped = jobs.map(mapCronJob).filter((j) => j !== null);
+    expect(jobs.rows).toHaveLength(4);
+    expect(jobs.truncated).toBe(false);
+    const mapped = jobs.rows.map(j => mapCronJob(j,NOW)).filter((j) => j !== null);
     expect(mapped).toHaveLength(4);
   });
 

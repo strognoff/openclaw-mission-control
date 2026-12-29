@@ -22,6 +22,7 @@ describe("mapCronJob", () => {
   it("keeps only the allowlisted fields", () => {
     const mapped = mapCronJob(RAW_JOB)!;
     expect(Object.keys(mapped).sort()).toEqual([
+      "activeDurationMs",
       "enabled",
       "errorReason",
       "id",
@@ -73,9 +74,10 @@ function probe(overrides: Partial<LocalProbe> = {}): LocalProbe {
     hostname: () => "test-host",
     platform: () => "linux/x64",
     openclawVersion: async () => "2026.12.29",
-    cronJobs: async () => [RAW_JOB],
+    cronJobs: async () => ({rows: [RAW_JOB], truncated: false}),
     gateway: async () => ({
-      status: "running",
+      status: "ready",
+      ready: true, coreReady: true, failing: [], source: "readyz", eventLoopDelayP99Ms: null, eventLoopDelayMaxMs: null, cpuCoreRatio: null, mainThreadCoreRatio: null, workerCoreRatio: null, hostCpuUtilization: null, unitState: "active", recentCrashCount: null,
       lastSuccessAt: "2026-12-29T10:00:00.000Z",
       version: "2026.12.29",
       uptimeSeconds: 3600,
@@ -105,7 +107,7 @@ describe("LocalSource", () => {
     expect(snap.hostname).toBe("test-host");
     expect(snap.openclawVersion).toBe("2026.12.29");
     expect(snap.jobs).toHaveLength(1);
-    expect(snap.gateway?.status).toBe("running");
+    expect(snap.gateway?.status).toBe("ready");
     expect(snap.resources?.cpuPercent).toBe(12.5);
     expect(snap.collectedAt).toBe("2026-12-29T16:35:06.295Z");
   });
@@ -126,7 +128,7 @@ describe("LocalSource", () => {
     const snap = await source.poll({ signal: new AbortController().signal, now: 0 });
     expect(snap.jobs).toEqual([]);
     expect(snap.logs).toEqual([]);
-    expect(snap.gateway?.status).toBe("running");
+    expect(snap.gateway?.status).toBe("ready");
     expect(snap.resources?.cpuPercent).toBe(12.5);
   });
 

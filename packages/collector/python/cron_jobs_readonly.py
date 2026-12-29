@@ -90,19 +90,18 @@ def to_job(row, now_ms: int) -> dict:
 
     running = running_at is not None
     if running:
-        # An in-flight run dominates the job's previous outcome, and its
-        # duration is measured from now rather than from the stored value.
+        # An in-flight run dominates the job's *current* status, but it
+        # must not overwrite the previous run's facts: lastRunAtMs and
+        # lastDurationMs keep describing the last COMPLETED run. The
+        # in-flight run is reported separately as runningAtMs, and its
+        # elapsed time is measured by the caller from that timestamp.
         status = "running"
-        effective_last_run = running_at
-        duration = max(0, now_ms - running_at)
     else:
         status = (
             last_status
             if isinstance(last_status, str) and last_status
             else "unknown"
         )
-        effective_last_run = last_run_at
-        duration = last_duration if isinstance(last_duration, int) else None
 
     return {
         "id": job_id,
@@ -111,9 +110,10 @@ def to_job(row, now_ms: int) -> dict:
         "status": status,
         "state": {
             "lastRunStatus": last_status if isinstance(last_status, str) else None,
-            "lastRunAtMs": effective_last_run,
+            "lastRunAtMs": last_run_at,
             "nextRunAtMs": next_run,
-            "lastDurationMs": duration,
+            "lastDurationMs": last_duration if isinstance(last_duration, int) else None,
+            "runningAtMs": running_at,
         },
     }
 

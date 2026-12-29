@@ -31,6 +31,7 @@ export const jobSummarySchema = z.object({
   lastRunAt: nullableIso,
   nextRunAt: nullableIso,
   lastDurationMs: nullableNumber,
+  activeDurationMs: nullableNumber,
   errorReason: z.string().max(200).nullable(),
 });
 
@@ -39,6 +40,18 @@ export const gatewaySummarySchema = z.object({
   lastSuccessAt: nullableIso,
   version: z.string().max(64).nullable(),
   uptimeSeconds: nullableNumber,
+  ready: z.boolean().nullable(),
+  coreReady: z.boolean().nullable(),
+  failing: z.array(z.string().max(80)).max(10),
+  source: z.enum(["readyz", "health", "systemd", "unavailable"]),
+  eventLoopDelayP99Ms: nullableNumber,
+  eventLoopDelayMaxMs: nullableNumber,
+  cpuCoreRatio: nullableNumber,
+  mainThreadCoreRatio: nullableNumber,
+  workerCoreRatio: nullableNumber,
+  hostCpuUtilization: nullableNumber,
+  unitState: z.string().max(32).nullable(),
+  recentCrashCount: nullableNumber,
 });
 
 export const resourceSummarySchema = z.object({
