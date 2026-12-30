@@ -5,8 +5,9 @@
  * it has to obey, and what these tests lock down:
  *
  *   - a status is only claimed when the stored evidence supports it
- *     (running / failed / completed / queued), and a stale or unavailable
- *     observation produces an explicit "unknown", never a guess;
+ *     (running / failed / completed / scheduled), and a stale or
+ *     unavailable observation produces an explicit "unknown", never a
+ *     guess;
  *   - a retired job is left off the board unless its last run failed, so a
  *     blocked job stays visible while a dead one does not clutter the view;
  *   - a card keeps one identity across lane moves (agentId|jobId) and one
@@ -89,22 +90,38 @@ describe("deriveJobStatus", () => {
   });
 
   it("claims Blocked when the collector stored a failure label", () => {
+    // An unclassifiable label on the failure channel is treated as a
+    // failure rather than quietly dropped.
     expect(
       deriveJobStatus(
         job({ status: "ok", errorReason: "boom" }),
         "fresh",
       ),
     ).toBe("failed");
+    // But a neutral label is not a failure.
+    expect(
+      deriveJobStatus(
+        job({ status: "skipped", errorReason: "skipped" }),
+        "fresh",
+      ),
+    ).not.toBe("failed");
   });
 
-  it("claims Completed only when a completion time is known", () => {
+  it("claims Completed only when a success status and a completion time are both present", () => {
     expect(
       deriveJobStatus(job({ status: "ok", lastRunAt: iso(-60_000) }), "fresh"),
     ).toBe("completed");
-    // Enabled and never run: queued, not completed.
+    // A completion time on its own proves nothing: the same field also
+    // carries the time of a run that was skipped, cancelled or unknown.
+    for (const status of [null, "unknown", "skipped", "cancelled"]) {
+      expect(
+        deriveJobStatus(job({ status, lastRunAt: iso(-60_000) }), "fresh"),
+      ).not.toBe("completed");
+    }
+    // A success status with no completion time proves nothing either.
     expect(
       deriveJobStatus(job({ status: "ok", lastRunAt: null }), "fresh"),
-    ).toBe("queued");
+    ).not.toBe("completed");
     // Disabled and never run: nothing can be claimed.
     expect(
       deriveJobStatus(
@@ -114,12 +131,41 @@ describe("deriveJobStatus", () => {
     ).toBe("unknown");
   });
 
-  it("claims Queued only for an enabled job that has not run yet", () => {
+  it("claims Scheduled only with a known next run or an explicit queued status", () => {
+    // Enabled with a concrete next-run time.
     expect(
-      deriveJobStatus(job({ enabled: true, lastRunAt: null }), "fresh"),
-    ).toBe("queued");
+      deriveJobStatus(
+        job({ enabled: true, status: "unknown", nextRunAt: iso(600_000) }),
+        "fresh",
+      ),
+    ).toBe("scheduled");
+    // Enabled with an explicit queued status and no next-run time.
     expect(
-      deriveJobStatus(job({ enabled: false, lastRunAt: null }), "fresh"),
+      deriveJobStatus(
+        job({ enabled: true, status: "queued", nextRunAt: null }),
+        "fresh",
+      ),
+    ).toBe("scheduled");
+    // Enabled alone is not proof of a schedule: "not retired" is all it
+    // says. Without a next-run time or a queued status, nothing is known.
+    expect(
+      deriveJobStatus(
+        job({ enabled: true, status: "unknown", nextRunAt: null }),
+        "fresh",
+      ),
+    ).toBe("unknown");
+    expect(
+      deriveJobStatus(
+        job({ enabled: true, status: "ok", lastRunAt: null, nextRunAt: null }),
+        "fresh",
+      ),
+    ).toBe("unknown");
+    // Disabled: a known next run cannot make a retired job scheduled.
+    expect(
+      deriveJobStatus(
+        job({ enabled: false, status: "unknown", nextRunAt: iso(600_000) }),
+        "fresh",
+      ),
     ).toBe("unknown");
   });
 
@@ -134,6 +180,45 @@ describe("deriveJobStatus", () => {
     expect(
       deriveJobStatus(job({ running: true, errorReason: "boom" }), "fresh"),
     ).toBe("running");
+  });
+});
+
+describe("deriveJobStatus — evidence regressions", () => {
+  it("does not claim Completed from a completion time alone", () => {
+    // The review's named regression: a null status with a last-run time
+    // must not become a completed card.
+    expect(
+      deriveJobStatus(job({ status: null, lastRunAt: iso(-60_000) }), "fresh"),
+    ).not.toBe("completed");
+  });
+
+  it("does not claim Scheduled from 'enabled' alone", () => {
+    expect(
+      deriveJobStatus(job({ enabled: true, nextRunAt: null }), "fresh"),
+    ).not.toBe("scheduled");
+  });
+
+  it("never claims a skipped or cancelled run as completed or blocked", () => {
+    for (const status of ["skipped", "cancelled"]) {
+      const derived = deriveJobStatus(
+        job({ status, errorReason: status, lastRunAt: iso(-60_000) }),
+        "fresh",
+      );
+      expect(derived).not.toBe("completed");
+      expect(derived).not.toBe("failed");
+    }
+  });
+
+  it("claims Completed and Blocked for explicit real outcomes", () => {
+    expect(
+      deriveJobStatus(job({ status: "ok", lastRunAt: iso(-60_000) }), "fresh"),
+    ).toBe("completed");
+    expect(
+      deriveJobStatus(
+        job({ status: "error", lastRunAt: iso(-60_000) }),
+        "fresh",
+      ),
+    ).toBe("failed");
   });
 });
 
@@ -178,7 +263,7 @@ describe("deriveKanbanBoard — status mapping", () => {
     expect(statusOf("j-run")).toBe("running");
     expect(statusOf("j-ok")).toBe("completed");
     expect(statusOf("j-fail")).toBe("failed");
-    expect(statusOf("j-wait")).toBe("queued");
+    expect(statusOf("j-wait")).toBe("scheduled");
   });
 
   it("puts a stale agent's jobs in the explicit unknown lane", () => {
@@ -482,6 +567,170 @@ describe("deriveKanbanBoard — transitions", () => {
     const times = board.transitions.map((t) => Date.parse(t.at));
     const sorted = [...times].sort((a, b) => b - a);
     expect(times).toEqual(sorted);
+  });
+});
+
+describe("deriveKanbanBoard — evidence regressions", () => {
+  it("does not fabricate a completion time when the run stops without one", () => {
+    // The run was in flight and then stopped — but the collector recorded
+    // no completion time for it. The card must not borrow the snapshot
+    // time as the moment the run completed.
+    const board = deriveKanbanBoard(
+      [
+        snapshot({
+          agentId: "alpha",
+          collectedAt: iso(-60_000),
+          jobs: [
+            job({
+              id: "j-1",
+              running: true,
+              status: "ok",
+              lastRunAt: iso(-3_600_000),
+            }),
+          ],
+        }),
+        snapshot({
+          agentId: "alpha",
+          collectedAt: iso(-10_000),
+          jobs: [
+            job({ id: "j-1", running: false, status: "ok", lastRunAt: null }),
+          ],
+        }),
+      ],
+      { nowMs: NOW },
+    );
+
+    const card = board.cards[0];
+    expect(card.status).toBe("unknown");
+    expect(card.completedAt).toBeNull();
+    expect(card.completedAt).not.toBe(card.observedAt);
+  });
+
+  it("reports an active job that lost its evidence as unknown, not completed", () => {
+    // The job was running, and then the record says nothing at all.
+    const board = deriveKanbanBoard(
+      [
+        snapshot({
+          agentId: "alpha",
+          collectedAt: iso(-60_000),
+          jobs: [
+            job({
+              id: "j-1",
+              running: true,
+              status: "ok",
+              lastRunAt: iso(-3_600_000),
+            }),
+          ],
+        }),
+        snapshot({
+          agentId: "alpha",
+          collectedAt: iso(-10_000),
+          jobs: [
+            job({
+              id: "j-1",
+              running: false,
+              status: null,
+              lastRunAt: null,
+              nextRunAt: null,
+            }),
+          ],
+        }),
+      ],
+      { nowMs: NOW },
+    );
+
+    const card = board.cards[0];
+    expect(card.status).toBe("unknown");
+    expect(card.completedAt).toBeNull();
+  });
+
+  it("attributes a completion time only when it advanced past the run in flight", () => {
+    const board = deriveKanbanBoard(
+      [
+        snapshot({
+          agentId: "alpha",
+          collectedAt: iso(-60_000),
+          jobs: [
+            job({
+              id: "j-1",
+              running: true,
+              status: "ok",
+              lastRunAt: iso(-3_600_000),
+            }),
+          ],
+        }),
+        snapshot({
+          agentId: "alpha",
+          collectedAt: iso(-10_000),
+          jobs: [
+            job({
+              id: "j-1",
+              running: false,
+              status: "ok",
+              lastRunAt: iso(-30_000),
+            }),
+          ],
+        }),
+      ],
+      { nowMs: NOW },
+    );
+
+    const card = board.cards[0];
+    expect(card.status).toBe("completed");
+    expect(card.completedAt).toBe(iso(-30_000));
+  });
+
+  it("keeps a run id stable when older observations leave the sliding window", () => {
+    // The client keeps a bounded number of observations. Dropping the
+    // oldest ones must not change which run the card refers to.
+    const RUN_START = iso(-150_000);
+    const inFlightAt = (collectedAt: string) =>
+      job({
+        id: "j-1",
+        running: true,
+        status: "ok",
+        lastRunAt: iso(-3_600_000),
+        activeDurationMs: Date.parse(collectedAt) - Date.parse(RUN_START),
+      });
+
+    const full = deriveKanbanBoard(
+      [
+        snapshot({
+          agentId: "alpha",
+          collectedAt: iso(-120_000),
+          jobs: [inFlightAt(iso(-120_000))],
+        }),
+        snapshot({
+          agentId: "alpha",
+          collectedAt: iso(-60_000),
+          jobs: [inFlightAt(iso(-60_000))],
+        }),
+        snapshot({
+          agentId: "alpha",
+          collectedAt: iso(-10_000),
+          jobs: [inFlightAt(iso(-10_000))],
+        }),
+      ],
+      { nowMs: NOW },
+    );
+    const trimmed = deriveKanbanBoard(
+      [
+        snapshot({
+          agentId: "alpha",
+          collectedAt: iso(-60_000),
+          jobs: [inFlightAt(iso(-60_000))],
+        }),
+        snapshot({
+          agentId: "alpha",
+          collectedAt: iso(-10_000),
+          jobs: [inFlightAt(iso(-10_000))],
+        }),
+      ],
+      { nowMs: NOW },
+    );
+
+    expect(full.cards[0].runId).toContain("|run:");
+    expect(trimmed.cards[0].runId).toBe(full.cards[0].runId);
   });
 });
 

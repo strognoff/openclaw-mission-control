@@ -205,6 +205,36 @@ export function buildFixtureData(nowMs = Date.now()) {
       activeDurationMs: null,
       errorReason: "fixture failure label",
     }),
+    // Enabled, with a known next run, but no outcome recorded yet. The
+    // board may call it Scheduled — it may NOT call it Completed, and it
+    // may not call it Blocked.
+    job({
+      id: "fixture-alpha-waiting-job",
+      name: "Fixture Alpha Waiting Job",
+      enabled: true,
+      status: "unknown",
+      running: false,
+      lastRunAt: null,
+      nextRunAt: t(900_000),
+      lastDurationMs: null,
+      activeDurationMs: null,
+      errorReason: null,
+    }),
+    // The last run was skipped. That is neither a success nor a failure:
+    // the board must not show it as Completed, and must not show it as
+    // Blocked either.
+    job({
+      id: "fixture-alpha-skipped-job",
+      name: "Fixture Alpha Skipped Job",
+      enabled: true,
+      status: "skipped",
+      running: false,
+      lastRunAt: t(-600_000),
+      nextRunAt: t(1_200_000),
+      lastDurationMs: null,
+      activeDurationMs: null,
+      errorReason: "skipped",
+    }),
   ];
 
   const snapshots = [

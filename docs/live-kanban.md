@@ -19,11 +19,11 @@ no state is persisted about them.
 
 | Lane | Label | Meaning |
 | --- | --- | --- |
-| `queued` | Queued | Scheduled and waiting for its next run. |
+| `scheduled` | Scheduled | Enabled, and we know when it runs next — or that it is waiting. |
 | `running` | Running | A run is in flight right now. |
 | `completed` | Completed | The last observed run succeeded. |
 | `failed` | Blocked | The last observed run failed. |
-| `unknown` | Stale / Unknown | No trustworthy evidence for this job. |
+| `unknown` | Stale / Unknown | No status the stored evidence supports. |
 
 The order follows the life of a job. The fifth lane is the important one:
 when the evidence does not support a claim, the card says so explicitly
@@ -39,23 +39,73 @@ applied in this order, first match wins:
 | --- | --- | --- |
 | 1 | the owning observation is not fresh (stale or unavailable) | `unknown` |
 | 2 | the stored job record says a run is in flight (`running: true`) | `running` |
-| 3 | the stored last-run status is a failure, **or** the collector stored a failure label | `failed` |
-| 4 | a completion time is known (`lastRunAt`) | `completed` |
-| 5 | the scheduler still has the job enabled | `queued` |
+| 3 | the stored last-run status is a recognised failure, **or** the collector stored an unclassifiable failure label | `failed` |
+| 4 | the stored last-run status is a recognised success **and** the collector recorded a valid completion time | `completed` |
+| 5 | the job is enabled **and** a next-run time is known **or** the status says it is queued/pending | `scheduled` |
 | 6 | none of the above | `unknown` |
 
-Two consequences worth stating plainly:
+### The native status vocabulary
 
-- **"Queued" is only claimed when it is known.** A job the scheduler no
-  longer runs is not queued; it is either reported as unknown or left off
-  the board entirely.
+The collector stores the scheduler's own runtime status verbatim, so the
+board understands exactly these labels:
+
+| Label | Means |
+| --- | --- |
+| `ok`, `success`, `succeeded` | the run succeeded |
+| `error`, `failed`, `failure`, `timeout`, `aborted` | the run failed |
+| `skipped`, `cancelled`, `canceled`, `missed`, `deferred` | the run did not happen — neither a success nor a failure |
+| `queued`, `pending` | the job is waiting to run |
+| `unknown`, `none` | no outcome was recorded |
+
+### Two rules that are easy to get wrong
+
+**A completion time is not proof of success.** `lastRunAt` records *when*
+the last run happened, not *how* it went: the same field carries the time
+of a run that was skipped or cancelled, and it is present on a record whose
+status the collector could not determine. Completed therefore needs **both**
+a recognised success status and a valid completion time. A record with a
+null status, an unknown status, or a skipped/cancelled status is never shown
+as completed, however recent its `lastRunAt` is.
+
+**Enabled is not proof of a schedule.** `enabled` says only that the
+scheduler has not retired the job. Scheduled therefore needs a **concrete
+next-run time** or an **explicit queued/pending status**. An enabled job
+with neither is reported as unknown — we know it is not retired, and that is
+all we know.
+
+Three consequences worth stating plainly:
+
 - **A run in flight outranks the previous run's failure label.** The label
   describes the last *completed* run, not the one currently in progress.
+- **A skipped or cancelled run is neither.** It is never Completed and
+  never Blocked; with a known next run it is Scheduled, and the card says
+  the last run was skipped.
+- **A failure label overrides a contradictory success status.** The board
+  fails closed.
 
 A job whose last run *failed* stays on the board even if it has since been
 disabled, so a blocked job cannot vanish. A job that was disabled with
-nothing to report is left off the board and counted in the footer
-("N retired jobs not shown").
+nothing to report — including one whose last run was merely skipped — is
+left off the board and counted in the footer ("N retired jobs not shown").
+
+## Completion times are attributed, never borrowed
+
+`completedAt` is the time the run this card refers to finished. It is set
+only when the collector's own recorded completion can be attributed to that
+run:
+
+- the run was observed in flight, and the recorded completion time then
+  **advanced past** the time observed while it was in flight — that is the
+  proof that the new time belongs to this run;
+- or the run was already finished when the board first saw it, in which
+  case its own recorded completion time is used.
+
+When neither holds — the collector recorded no completion time, or the
+recorded time still belongs to the previous run — `completedAt` is `null`.
+The snapshot time is **never** substituted for it: the moment an observation
+was taken is not the moment a run ended, and presenting one as the other
+would invent a fact. The card says "completion time not recorded" instead,
+and the transition history records only what was actually observed.
 
 ## Stale and unavailable are explicit
 
@@ -81,21 +131,25 @@ time.
 
 | Identity | Form | What it is for |
 | --- | --- | --- |
-| Card id | `agentId|jobId` | Stable for the life of the job on that agent. React keys on it, so a card that moves from *Queued* to *Running* is the same element moving, not a new one appearing. |
+| Card id | `agentId|jobId` | Stable for the life of the job on that agent. React keys on it, so a card that moves from *Scheduled* to *Running* is the same element moving, not a new one appearing. |
 | Run id | `agentId|jobId|<marker>` | Stable for one specific run. |
 
-The run marker is assigned once, when the run is first observed, and never
-changes while the run lives:
+The run marker is assigned once, when the run is first observed, and is
+kept for the life of the run — including after it finishes, so a run keeps
+one identity from its first sighting to its last:
 
 | Marker | When |
 | --- | --- |
-| `prev:<time>` | the completion time of the **previous** run — the collector keeps it unchanged for the whole duration of the current one, so it is stable across refreshes and differs for every run |
-| `obs:<time>` | the fallback when the job had never completed a run, so there is no previous completion to anchor on |
-| `done:<time>` | a run that was already finished when we first saw it |
+| `run:<time>` | the collector's own record of when the in-flight run started. The collector writes `collectedAt` and measures `activeDurationMs` from the same clock instant, so the difference between them is exactly the run's start — stable across refreshes **and** across the bounded sliding window. |
+| `prev:<time>` | the fallback when the run's start cannot be derived (the collector stored no elapsed time): the completion time of the **previous** run, which the collector keeps unchanged for the whole duration of the current one. |
+| `done:<time>` | a run that was already finished when the board first saw it |
 | `none` | the job has never run |
 
 The prefixes keep the cases apart, so two different runs of the same job can
-never share an id.
+never share an id. Because `run:` is derived from the collector's own
+record rather than from our observation history, dropping older
+observations out of the bounded window cannot change which run a card
+refers to.
 
 **Duplicates are collapsed, not shown twice.** A job that appears twice in
 one observation is one job and gets one card. A run that is observed in
@@ -177,3 +231,18 @@ npm run test:activity --workspace apps/dashboard  # browser tests (playwright)
 The browser suite runs against the built dashboard under the `/agents` base
 path, backed by the fixture API. No real credential, host or fleet is
 involved.
+
+### Evidence regressions
+
+The status rules above are locked down by dedicated regressions, each of
+which fails against a board that claims more than the evidence supports:
+
+| Regression | What it pins down |
+| --- | --- |
+| a null status with a `lastRunAt` | a completion time alone never yields Completed |
+| an enabled job with no `nextRunAt` | "enabled" alone never yields Scheduled |
+| a skipped or cancelled run | never Completed, never Blocked |
+| an active job whose record lost its evidence | unknown, and `completedAt` stays `null` |
+| an explicit `ok` / `error` status | the two outcomes the collector really records |
+| a run that stops with no recorded completion | `completedAt` is `null`, not the snapshot time |
+| older observations leaving the sliding window | the run id does not change |

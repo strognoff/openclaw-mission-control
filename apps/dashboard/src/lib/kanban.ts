@@ -16,16 +16,22 @@
  *    we were never told about, or from what a job "should" be doing.
  *
  * 2. **A status is only claimed when the evidence supports it.**
- *      - `running`  — the stored job record says a run is in flight.
- *      - `failed`   — the stored last-run status is a failure, or the
- *                      collector stored a failure label for the job.
- *      - `completed`— the stored last-run status is a success and the
- *                      collector recorded a completion time.
- *      - `queued`   — the scheduler still has the job enabled. The time is
- *                      only shown when the collector recorded one.
- *      - `unknown`  — the owning agent's observation is stale or unusable,
- *                      so no status can be trusted. This is never silently
- *                      downgraded to "idle".
+ *      - `running`   — the stored job record says a run is in flight.
+ *      - `failed`    — the stored last-run status is a recognised failure,
+ *                       or the collector stored an unclassifiable failure
+ *                       label for the job.
+ *      - `completed` — the stored last-run status is a recognised success
+ *                       **and** the collector recorded a completion time.
+ *                       A completion time on its own proves nothing: the
+ *                       same field also carries the time of a run that was
+ *                       skipped or cancelled.
+ *      - `scheduled` — the scheduler still has the job enabled **and** we
+ *                       know when it runs next (a recorded next-run time) or
+ *                       that it is waiting (an explicit queued/pending
+ *                       status). "Enabled" alone only means "not retired".
+ *      - `unknown`   — the owning agent's observation is stale or unusable,
+ *                       or the stored record supports no status at all.
+ *                       This is never silently downgraded to "idle".
  *
  * 3. **Stale and unavailable are explicit.** When the newest observation is
  *    older than the collector's staleness budget (or the collector recorded
@@ -57,9 +63,9 @@
  */
 export const KANBAN_LANES = [
   {
-    id: "queued",
-    label: "Queued",
-    hint: "Scheduled and waiting for its next run",
+    id: "scheduled",
+    label: "Scheduled",
+    hint: "Waiting for a known next run",
   },
   {
     id: "running",
@@ -79,7 +85,7 @@ export const KANBAN_LANES = [
   {
     id: "unknown",
     label: "Stale / Unknown",
-    hint: "No trustworthy evidence for this job",
+    hint: "No status the stored evidence supports",
   },
 ] as const;
 
@@ -98,12 +104,12 @@ export const KANBAN_STATUS_TONES: Record<
   KanbanStatus,
   { bg: string; text: string; ring: string; dot: string; label: string }
 > = {
-  queued: {
+  scheduled: {
     bg: "bg-sky-500/10",
     text: "text-sky-200",
     ring: "ring-sky-500/30",
     dot: "bg-sky-400",
-    label: "Queued",
+    label: "Scheduled",
   },
   running: {
     bg: "bg-amber-500/10",
@@ -145,7 +151,7 @@ export const MAX_TRANSITIONS = 24;
  * A single job card.
  *
  * `id` is stable for the life of the job on that agent — it is what React
- * keys on, so a card that moves from "Queued" to "Running" is the same
+ * keys on, so a card that moves from "Scheduled" to "Running" is the same
  * element moving, not a new one appearing.
  */
 export interface KanbanCard {
@@ -161,9 +167,22 @@ export interface KanbanCard {
   status: KanbanStatus;
   /** True when the scheduler still has this job enabled. */
   enabled: boolean;
+  /**
+   * The native runtime status the collector stored for the job.
+   *
+   * While the job is not running this is the outcome of its last run, which
+   * is what lets a card say "last run skipped" rather than guess.
+   */
+  lastRunStatus: string | null;
   /** When the current run was first observed in flight. */
   startedAt: string | null;
-  /** When the current run completed, when observed. */
+  /**
+   * When the current run completed, when that can be attributed.
+   *
+   * Null when the collector recorded no completion time for this run, or
+   * when the recorded time still belongs to the previous run. The snapshot
+   * time is never substituted for it.
+   */
   completedAt: string | null;
   /** The stored last-run time, as the collector recorded it. */
   lastRunAt: string | null;
@@ -255,11 +274,106 @@ function parseMs(iso: string | null | undefined): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
-/** Stored runtime statuses that mean "this run did not succeed". */
-function isFailureStatus(status: string | null | undefined): boolean {
-  return ["error", "failed", "failure", "timeout", "aborted"].includes(
-    (status ?? "").toLowerCase(),
+/* ------------------------------------------------------------------ *
+ * The native status vocabulary
+ *
+ * The collector stores the scheduler's own runtime status verbatim. The
+ * statuses the board understands are listed here, so "what does this
+ * label mean" is answered in exactly one place.
+ * ------------------------------------------------------------------ */
+
+/** Native statuses that mean "the run succeeded". */
+const SUCCESS_STATUSES = ["ok", "success", "succeeded"];
+
+/** Native statuses that mean "the run failed". */
+const FAILURE_STATUSES = ["error", "failed", "failure", "timeout", "aborted"];
+
+/**
+ * Native statuses that mean "the run did not happen".
+ *
+ * A skipped or cancelled run is neither a success nor a failure. It must
+ * never be shown as Completed, and it must never be shown as Blocked
+ * either.
+ */
+const NEUTRAL_STATUSES = [
+  "skipped",
+  "cancelled",
+  "canceled",
+  "missed",
+  "deferred",
+];
+
+/** Native statuses that mean "the job is waiting to run". */
+const SCHEDULED_STATUSES = ["queued", "pending"];
+
+/** Native statuses that mean "we have no outcome evidence". */
+const NO_EVIDENCE_STATUSES = ["unknown", "none", ""];
+
+/** Lower-case and trim a native status label. */
+export function normaliseStatus(status: string | null | undefined): string {
+  if (typeof status !== "string") return "";
+  return status.trim().toLowerCase();
+}
+
+/** True when the label is one the board understands. */
+export function isNativeStatusLabel(status: string | null | undefined): boolean {
+  const label = normaliseStatus(status);
+  if (!label) return false;
+  return (
+    SUCCESS_STATUSES.includes(label) ||
+    FAILURE_STATUSES.includes(label) ||
+    NEUTRAL_STATUSES.includes(label) ||
+    SCHEDULED_STATUSES.includes(label) ||
+    NO_EVIDENCE_STATUSES.includes(label)
   );
+}
+
+/** True when the label means "the run succeeded". */
+export function isSuccessStatus(status: string | null | undefined): boolean {
+  return SUCCESS_STATUSES.includes(normaliseStatus(status));
+}
+
+/** True when the label means "the run failed". */
+export function isFailureStatus(status: string | null | undefined): boolean {
+  return FAILURE_STATUSES.includes(normaliseStatus(status));
+}
+
+/** True when the label means "the run was skipped or cancelled". */
+export function isNeutralStatus(status: string | null | undefined): boolean {
+  return NEUTRAL_STATUSES.includes(normaliseStatus(status));
+}
+
+/** True when the label means "the job is waiting to run". */
+export function isScheduledStatus(status: string | null | undefined): boolean {
+  return SCHEDULED_STATUSES.includes(normaliseStatus(status));
+}
+
+/** True when the label means "no outcome was recorded". */
+export function isNoEvidenceStatus(status: string | null | undefined): boolean {
+  return NO_EVIDENCE_STATUSES.includes(normaliseStatus(status));
+}
+
+/** True when the value is a usable timestamp. */
+export function isValidTimestamp(value: string | null | undefined): boolean {
+  return parseMs(value) !== null;
+}
+
+/**
+ * The failure label on a job record, when there is one.
+ *
+ * A failure is claimed when the collector stored a recognised failure
+ * status on either channel, or when it stored a label we cannot classify
+ * on the failure channel: an unclassifiable label is treated as a failure
+ * rather than quietly dropped. A neutral label ("skipped", "cancelled") and
+ * a no-evidence label ("unknown") are never failures.
+ */
+function jobFailureLabel(job: JobSummary): string | null {
+  const status = normaliseStatus(job.status);
+  const reason = normaliseStatus(job.errorReason);
+  if (isFailureStatus(status)) return job.status;
+  if (isFailureStatus(reason)) return job.errorReason;
+  if (reason && !isNativeStatusLabel(reason)) return job.errorReason;
+  return null;
 }
 
 /**
@@ -303,6 +417,18 @@ export function currentAvailability(
  * `availability` is the freshness of the observation the job came from. If
  * that observation cannot be trusted, no status is claimed — the job is
  * reported as unknown rather than as a guess.
+ *
+ * The rules are applied in this order, first match wins:
+ *
+ *   1. the observation is not fresh            -> unknown
+ *   2. a run is in flight                       -> running
+ *   3. a failure is on the record               -> failed
+ *   4. a success status and a completion time   -> completed
+ *   5. enabled, with a known next run           -> scheduled
+ *   6. otherwise                                -> unknown
+ *
+ * A neutral outcome (skipped, cancelled) blocks rule 4 and never triggers
+ * rule 3: it is not a success and it is not a failure.
  */
 export function deriveJobStatus(
   job: JobSummary,
@@ -310,9 +436,25 @@ export function deriveJobStatus(
 ): KanbanStatus {
   if (availability !== "fresh") return "unknown";
   if (job.running) return "running";
-  if (isFailureStatus(job.status) || job.errorReason) return "failed";
-  if (job.lastRunAt) return "completed";
-  if (job.enabled) return "queued";
+  if (jobFailureLabel(job)) return "failed";
+
+  const status = normaliseStatus(job.status);
+  const reason = normaliseStatus(job.errorReason);
+  const neutral = isNeutralStatus(status) || isNeutralStatus(reason);
+
+  if (!neutral && isSuccessStatus(status) && isValidTimestamp(job.lastRunAt)) {
+    return "completed";
+  }
+
+  if (
+    job.enabled &&
+    (isValidTimestamp(job.nextRunAt) ||
+      isScheduledStatus(status) ||
+      isScheduledStatus(reason))
+  ) {
+    return "scheduled";
+  }
+
   return "unknown";
 }
 
@@ -322,44 +464,90 @@ export function deriveJobStatus(
  * A job the scheduler no longer runs is retired: showing it as "completed"
  * forever would misrepresent it, and hiding it entirely would hide a
  * failure. So a retired job is left off the board *unless* its last run
- * failed — a blocked job stays visible.
+ * failed — a blocked job stays visible. A retired job whose last run was
+ * merely skipped or cancelled has nothing to report and leaves the board.
  */
 export function isBoardJob(job: JobSummary): boolean {
   if (job.running) return true;
   if (job.enabled) return true;
-  return isFailureStatus(job.status) || !!job.errorReason;
+  return jobFailureLabel(job) !== null;
 }
 
 /**
  * Identity of the run a card refers to.
  *
  * A run is identified by a marker that is assigned once, when the run is
- * first observed in flight, and never changes while the run lives:
+ * first observed, and never changes while the run lives:
  *
- *   - `prev:<time>`  — the completion time of the PREVIOUS run, which the
- *     collector keeps unchanged for the whole duration of the current one.
- *     It is therefore stable across refreshes and differs for every run.
- *   - `obs:<time>`   — the fallback when the job had never completed a
- *     run, so there is no previous completion to anchor on.
- *   - `done:<time>`  — a run that was already finished when we first saw
+ *   - `run:<time>`  — the collector's own record of when the in-flight run
+ *     started. The collector writes `collectedAt` and measures
+ *     `activeDurationMs` from the same clock instant, so the difference
+ *     between them is exactly the run's start. It is therefore stable
+ *     across refreshes *and* across the bounded sliding window: dropping
+ *     older observations cannot change it.
+ *   - `prev:<time>` — the fallback when the run's start cannot be derived
+ *     (the collector stored no elapsed time): the completion time of the
+ *     previous run, which the collector keeps unchanged for the whole
+ *     duration of the current one.
+ *   - `done:<time>` — a run that was already finished when we first saw
  *     it; it is identified by its own completion time.
- *   - `none`         — the job has never run.
+ *   - `none`        — the job has never run.
  *
- * The prefixes keep the three cases apart, so two different runs of the
- * same job can never share an id.
+ * The prefixes keep the cases apart, so two different runs of the same job
+ * can never share an id.
  */
 interface RunIdentity {
   marker: string;
   startedAt: string | null;
   completedAt: string | null;
   running: boolean;
+  /**
+   * The completion time observed while this run was in flight.
+   *
+   * The collector holds the previous run's completion time unchanged for
+   * the whole duration of the current run, so this is what tells us
+   * whether a later completion time belongs to *this* run or still refers
+   * to the previous one.
+   */
+  anchorLastRunAt: string | null;
+  /** The derived start of the in-flight run, when there is one. */
+  startKey: string | null;
+}
+
+/**
+ * The instant the collector recorded the start of the in-flight run.
+ *
+ * `collectedAt` and `activeDurationMs` come from the same clock instant
+ * in the collector, so their difference is exactly the run's start.
+ */
+function runStartMs(
+  job: JobSummary,
+  snapshot: SnapshotRecord,
+): number | null {
+  const collected = parseMs(snapshot.collectedAt);
+  if (collected === null) return null;
+  const active = job.activeDurationMs;
+  if (typeof active !== "number" || !Number.isFinite(active) || active < 0) {
+    return null;
+  }
+  return collected - active;
+}
+
+/** The marker for a run observed in flight. */
+function runMarkerFor(job: JobSummary, snapshot: SnapshotRecord): string {
+  const start = runStartMs(job, snapshot);
+  if (start !== null) return `run:${new Date(start).toISOString()}`;
+  if (job.lastRunAt) return `prev:${job.lastRunAt}`;
+  return `obs:${snapshot.collectedAt}`;
 }
 
 /**
  * Walk one agent's observations and work out which run each job is on.
  *
  * The walk is forward-only over real stored observations. It never guesses:
- * a run is only "seen in flight" if some observation actually said so.
+ * a run is only "seen in flight" if some observation actually said so, and
+ * a completion time is only attributed to a run when it demonstrably
+ * advanced past the time observed while the run was in flight.
  */
 function deriveRunIdentities(
   agentId: string,
@@ -372,30 +560,47 @@ function deriveRunIdentities(
     for (const job of snapshot.jobs ?? []) {
       const previous = identities.get(job.id);
       const seenLastRunAt = lastRunAtSeen.get(job.id) ?? null;
-      // The stored completion time advanced while the job is still marked
-      // as running: a previous run finished between two observations and
-      // a new one started. That is a new run, not a continuation.
-      const completionAdvanced =
-        seenLastRunAt !== null &&
-        job.lastRunAt !== null &&
-        job.lastRunAt !== seenLastRunAt;
+      const start = runStartMs(job, snapshot);
+      const startKey = start === null ? null : new Date(start).toISOString();
 
       if (job.running) {
-        if (!previous || !previous.running || completionAdvanced) {
+        // A new run starts when we see one for the first time, when the
+        // previous one finished, or when the collector's record of the run
+        // start moved — that is the signal that a different run began.
+        const newRun =
+          !previous ||
+          !previous.running ||
+          (previous.startKey !== null &&
+            startKey !== null &&
+            startKey !== previous.startKey);
+
+        if (newRun) {
           identities.set(job.id, {
-            marker: job.lastRunAt
-              ? `prev:${job.lastRunAt}`
-              : `obs:${snapshot.collectedAt}`,
-            startedAt: snapshot.collectedAt,
+            marker: runMarkerFor(job, snapshot),
+            startedAt:
+              startKey ??
+              (previous && previous.running ? previous.startedAt : null) ??
+              snapshot.collectedAt,
             completedAt: null,
             running: true,
+            anchorLastRunAt: job.lastRunAt ?? null,
+            startKey,
           });
         }
       } else if (previous?.running) {
-        // The run finished between two observations.
+        // The run finished between two observations. Its completion time
+        // is the collector's own recorded completion — and only when that
+        // value demonstrably belongs to this run. If the collector still
+        // reports the previous run's time, we do not know when this run
+        // ended, and the card says so instead of guessing.
+        const finished =
+          job.lastRunAt !== null &&
+          (previous.anchorLastRunAt === null ||
+            job.lastRunAt !== previous.anchorLastRunAt);
+
         identities.set(job.id, {
           ...previous,
-          completedAt: job.lastRunAt ?? snapshot.collectedAt,
+          completedAt: finished ? job.lastRunAt : null,
           running: false,
         });
       } else if (job.lastRunAt && job.lastRunAt !== previous?.completedAt) {
@@ -405,6 +610,8 @@ function deriveRunIdentities(
           startedAt: null,
           completedAt: job.lastRunAt,
           running: false,
+          anchorLastRunAt: job.lastRunAt,
+          startKey: null,
         });
       } else if (!previous) {
         // The job is known but has never run.
@@ -413,6 +620,8 @@ function deriveRunIdentities(
           startedAt: null,
           completedAt: null,
           running: false,
+          anchorLastRunAt: null,
+          startKey: null,
         });
       }
 
@@ -509,6 +718,7 @@ export function deriveKanbanBoard(
         jobName: job.name,
         status,
         enabled: job.enabled,
+        lastRunStatus: job.status ?? null,
         startedAt: identity?.startedAt ?? null,
         completedAt: identity?.completedAt ?? null,
         lastRunAt: job.lastRunAt ?? null,
@@ -634,7 +844,7 @@ export function deriveKanbanBoard(
  * Order cards inside a lane so the ones that matter most come first.
  *
  * Running cards are ordered by how long they have been running (longest
- * first), failures and completions by recency, and queued cards by how
+ * first), failures and completions by recency, and scheduled cards by how
  * soon they are due.
  */
 function sortCards(cards: KanbanCard[]): KanbanCard[] {
@@ -642,7 +852,7 @@ function sortCards(cards: KanbanCard[]): KanbanCard[] {
     if (a.status === "running" && b.status === "running") {
       return (b.activeDurationMs ?? 0) - (a.activeDurationMs ?? 0);
     }
-    if (a.status === "queued" && b.status === "queued") {
+    if (a.status === "scheduled" && b.status === "scheduled") {
       const aNext = parseMs(a.nextRunAt) ?? Number.POSITIVE_INFINITY;
       const bNext = parseMs(b.nextRunAt) ?? Number.POSITIVE_INFINITY;
       if (aNext !== bNext) return aNext - bNext;

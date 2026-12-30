@@ -7,9 +7,9 @@
  * timeline already renders. One card per scheduled job, sitting in the
  * swimlane its own stored evidence puts it in:
  *
- *   Queued  ->  Running  ->  Completed
- *                       \->  Blocked
- *   Stale / Unknown   (when the observation cannot be trusted)
+ *   Scheduled  ->  Running  ->  Completed
+ *                          \->  Blocked
+ *   Stale / Unknown   (when the evidence supports no status)
  *
  * Every bot keeps one colour everywhere it appears — the card's left border,
  * the chip on the card and the swatch in the legend all use the same accent,
@@ -39,6 +39,7 @@ import {
 import { agentAccent, agentInitial } from "@/lib/agent-colors";
 import {
   deriveKanbanBoard,
+  isNeutralStatus,
   KANBAN_STATUS_TONES,
   type KanbanCard,
   type KanbanStatus,
@@ -46,7 +47,7 @@ import {
 
 /** Icon per swimlane. */
 const LANE_ICON: Record<KanbanStatus, React.ReactNode> = {
-  queued: <WaitingIcon className="h-3.5 w-3.5" />,
+  scheduled: <WaitingIcon className="h-3.5 w-3.5" />,
   running: <RunIcon className="h-3.5 w-3.5" />,
   completed: <RunCompleteIcon className="h-3.5 w-3.5" />,
   failed: <RunFailedIcon className="h-3.5 w-3.5" />,
@@ -337,28 +338,47 @@ function CardTimestamp({ card }: { card: KanbanCard }) {
         {card.lastDurationMs !== null
           ? ` · took ${formatMs(card.lastDurationMs)}`
           : ""}
+        {card.nextRunAt ? (
+          <>
+            {" · next run "}
+            <ClientShortTime iso={card.nextRunAt} />
+          </>
+        ) : null}
       </>
     );
   }
 
   if (card.status === "failed") {
+    // The failure time is the collector's own recorded completion of that
+    // run. When it cannot be attributed to this run, the card says so —
+    // the observation time is never presented as the moment of failure.
     return (
       <>
-        failed <ClientTime iso={card.lastRunAt ?? card.observedAt} />
+        {card.completedAt ? (
+          <>
+            failed <ClientTime iso={card.completedAt} />
+          </>
+        ) : (
+          <>failed · completion time not recorded</>
+        )}
         {card.errorReason ? ` · ${card.errorReason}` : ""}
       </>
     );
   }
 
-  if (card.status === "queued") {
+  if (card.status === "scheduled") {
+    const skipped = isNeutralStatus(card.lastRunStatus)
+      ? " · last run skipped"
+      : "";
     return card.nextRunAt ? (
       <>
         next run <ClientShortTime iso={card.nextRunAt} />
         {" · "}
         <ClientCountdown iso={card.nextRunAt} />
+        {skipped}
       </>
     ) : (
-      <>scheduled · next run time unknown</>
+      <>scheduled · next run time unknown{skipped}</>
     );
   }
 
@@ -366,10 +386,18 @@ function CardTimestamp({ card }: { card: KanbanCard }) {
   if (card.unavailable) {
     return <>observation unusable — data unavailable</>;
   }
+  if (card.stale) {
+    return (
+      <>
+        observation <ClientTime iso={card.observedAt} /> — stale, status not
+        trusted
+      </>
+    );
+  }
   return (
     <>
-      observation <ClientTime iso={card.observedAt} /> — stale, status not
-      trusted
+      observation <ClientTime iso={card.observedAt} /> — no status evidence
+      recorded
     </>
   );
 }

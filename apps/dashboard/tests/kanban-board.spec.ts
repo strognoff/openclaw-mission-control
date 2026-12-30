@@ -129,7 +129,13 @@ test.describe("live kanban board", () => {
   });
 
   test("shows every lane, each with a label and a count", async ({ page }) => {
-    for (const id of ["queued", "running", "completed", "failed", "unknown"]) {
+    for (const id of [
+      "scheduled",
+      "running",
+      "completed",
+      "failed",
+      "unknown",
+    ]) {
       const laneEl = lane(page, id);
       await expect(laneEl).toBeVisible();
       await expect(laneEl).toHaveAttribute("aria-label", /.+ lane/);
@@ -157,6 +163,22 @@ test.describe("live kanban board", () => {
     await expect(completed).toHaveCount(1);
     await expect(completed).toContainText("Fixture Bravo Job");
     await expect(completed).toHaveAttribute("data-status", "completed");
+
+    // Alpha's waiting job has a known next run but no recorded outcome,
+    // and its skipped job was neither a success nor a failure. Both are
+    // Scheduled — neither may be shown as Completed or Blocked.
+    const scheduled = lane(page, "scheduled").getByTestId("kanban-card");
+    await expect(scheduled).toHaveCount(2);
+    await expect(scheduled).toContainText("Fixture Alpha Waiting Job");
+    await expect(scheduled).toContainText("Fixture Alpha Skipped Job");
+    await expect(scheduled).not.toContainText("Fixture Bravo Job");
+  });
+
+  test("says when a job is waiting for a known next run", async ({ page }) => {
+    const scheduled = lane(page, "scheduled").getByTestId("kanban-card");
+    await expect(scheduled.first()).toContainText(/next run/i);
+    // A skipped run is reported as skipped, not as a success.
+    await expect(scheduled).toContainText(/last run skipped/i);
   });
 
   test("shows a stale host's job as explicitly unknown, not as idle", async ({
