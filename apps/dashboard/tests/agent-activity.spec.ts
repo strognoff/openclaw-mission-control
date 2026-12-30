@@ -107,6 +107,41 @@ test.describe("live agent state (no cached status)", () => {
     await expect(page.getByRole("link", { name: /Alpha — running/i })).toBeVisible();
   });
 
+  test("pixel office has four stable character links and respects reduced motion on mobile", async ({page}) => {
+    await page.setViewportSize({width:390,height:844});
+    await page.emulateMedia({reducedMotion:"reduce"});
+    const panel=page.getByTestId("agent-office-panel");
+    await panel.locator("summary").click();
+    await panel.getByRole("tab",{name:"Office view"}).click();
+    const scene=page.getByTestId("office-scene");
+    await expect(scene.locator(".office-pixel-character")).toHaveCount(4);
+    const running=scene.getByTestId("office-character-alpha");
+    await expect(running).toHaveAttribute("data-activity","running");
+    await expect(scene.getByTestId("office-character-bravo")).toHaveAttribute("data-activity","idle");
+    await expect(scene.getByTestId("office-character-charlie")).toHaveAttribute("data-activity","stale");
+    await expect(scene.getByTestId("office-character-delta")).toHaveAttribute("data-activity","unavailable");
+    await expect(running.locator(".office-pixel-arm-a")).toHaveCSS("animation-name","none");
+    await expect(running.locator(".office-pixel-name small")).toBeHidden();
+    await expect(panel.getByRole("link",{name:"View Alpha details"})).toContainText("Running");
+    expect(await scene.evaluate(el=>el.scrollWidth <= el.clientWidth)).toBeTruthy();
+    await page.emulateMedia({reducedMotion:"no-preference"});
+    await expect(running.locator(".office-pixel-arm-a")).toHaveCSS("animation-name","office-type");
+    await running.focus();
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/\/alpha$/);
+    await expect(page.getByRole("region",{name:"Live state"})).toBeVisible();
+  });
+
+  test("pixel office artwork endpoint denies unverified sessions", async ({browser}) => {
+    const anon=await browser.newContext();
+    try {
+      const url=dashboardUrl("/api/office-art");
+      expect((await anon.request.get(url)).status()).toBe(401);
+      await anon.addCookies([{name:"mc_owner_session",value:"invalid-session",url:BASE}]);
+      expect((await anon.request.get(url)).status()).toBe(401);
+    } finally {await anon.close();}
+  });
+
   test("the agent detail view shows gateway, running jobs, last run and age", async ({
     page,
   }) => {

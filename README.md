@@ -305,6 +305,24 @@ through a server-side proxy that attaches the key server-side.
 
 ---
 
+### Isometric Pixel Office
+
+The Office tab renders stable named pixel robots with original browser-only SVG
+sprites and an isometric cutaway office. Working robots move to their desks and
+type; idle robots relax; stale and unavailable observations are visually muted.
+A separate warning marker identifies observed last-run failures or gateway
+degradation, not an invented live job. The roster uses the existing
+`useLiveAgentStates` and shared snapshot stream, with no extra bot requests or
+model calls; reduced-motion, keyboard links, and mobile details are supported.
+
+The default original vector office is in source. A private deployment can
+optionally provide a locally generated 1536×864 WebP scene at
+`/opt/menuboard-mc-v2/runtime/pixel-office.webp` (or
+`MC_PIXEL_OFFICE_ART`). The authenticated asset route verifies the same signed
+owner session and reads only that fixed configured file; absent art falls back
+to the original vector scene. Private local model output is not distributed in
+this public repository. The live sprite animation remains browser-only.
+
 ### Isolated build retention (Quinn)
 
 `ops/v2/cleanup-isolated-builds.py` defaults to a dry run. On Quinn, a local
