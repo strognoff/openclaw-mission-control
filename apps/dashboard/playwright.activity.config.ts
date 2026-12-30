@@ -36,7 +36,8 @@ export default defineConfig({
   // and not on anything that happens to sit in the path above it (a
   // checkout directory called "token-cost-..." used to pull every other
   // spec into this suite).
-  testMatch: /\/tests\/(agent-activity|kanban-board[^/]*|token-cost[^/]*)\.spec\.ts$/,
+  testMatch:
+    /\/tests\/(agent-activity|kanban-(?:board|responsive)[^/]*|token-cost[^/]*)\.spec\.ts$/,
   fullyParallel: false,
   workers: 1,
   reporter: "list",

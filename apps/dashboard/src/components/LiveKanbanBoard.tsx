@@ -127,7 +127,14 @@ export function LiveKanbanBoard() {
         </div>
       ) : null}
 
-      {/* The board itself. Scrollable sideways, and keyboard scrollable. */}
+      {/* The board itself. Scrollable sideways, and keyboard scrollable.
+
+          The lanes share the available width equally once there is a
+          desktop window to share it in: below the `lg` breakpoint they keep
+          a fixed width and the board scrolls sideways, from `lg` up each
+          lane flexes to an equal share of the row, so a wide window widens
+          the lanes instead of leaving a scrollbar in the middle of the
+          board. */}
       <div
         className="mc-scroll flex gap-3 overflow-x-auto pb-3"
         role="region"
@@ -149,7 +156,7 @@ export function LiveKanbanBoard() {
               aria-label={`${lane.label} lane`}
               data-testid="kanban-lane"
               data-lane={lane.id}
-              className="mc-card flex w-[17rem] shrink-0 flex-col overflow-hidden sm:w-[19rem]"
+              className="mc-card flex w-[17rem] shrink-0 flex-col overflow-hidden sm:w-[19rem] lg:w-auto lg:min-w-0 lg:flex-1"
             >
               <header className="flex items-center justify-between gap-2 border-b border-ink-800/70 px-3 py-2">
                 <div className="flex min-w-0 items-center gap-1.5">

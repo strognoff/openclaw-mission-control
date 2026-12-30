@@ -23,7 +23,15 @@ export default function RootLayout({
   return (
     <html lang="en" className="dark">
       <body>
-        <div className="mx-auto flex min-h-screen w-full max-w-7xl flex-col px-4 pb-12 pt-6 sm:px-6 lg:px-8">
+        {/*
+          The page uses the full width of the browser window. The old
+          `max-w-7xl` cap left a wide, empty margin on both sides of every
+          desktop viewport, which squeezed the Kanban board into a clipped
+          strip with a scrollbar. The only gutter now is the responsive
+          padding below, so the board — and every other section — grows
+          with the window instead of being pinned to a fixed 1280px.
+        */}
+        <div className="flex min-h-screen w-full flex-col px-4 pb-12 pt-6 sm:px-6 lg:px-8">
           <header className="mb-10">
             <div className="flex flex-wrap items-center justify-between gap-4 pb-5">
               <Link href="/" className="group flex items-center gap-3.5">

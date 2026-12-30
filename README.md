@@ -352,6 +352,16 @@ note, so the number on the board is never a claim the board cannot back.
 Each lane scrolls inside its own bounded height rather than stretching the
 page.
 
+**The board fills the window.** The dashboard uses the full width of the
+browser window — the only gutter is the page's own responsive padding — so
+the board is not a narrow column floating in a wide empty margin. From a
+desktop window up (1024px and wider) the five lanes share that width
+equally and no lane is left clipped behind a scrollbar. Below that, the
+lanes keep a fixed width and the board scrolls sideways on purpose, because
+five lanes cannot be read side by side on a narrow screen. The page itself
+never scrolls sideways in either case: the horizontal scroll belongs to the
+board, not to the document.
+
 Full details — the status mapping and the native status vocabulary, the
 lane capacity rules, the run identities, the observed-only transition rules,
 the duplicate handling and the keyboard and mobile behaviour — are in
@@ -579,6 +589,7 @@ npx tsc --noEmit -p packages/collector/tsconfig.json   # type-check one workspac
 | Dashboard formatting and live-state derivation | `apps/dashboard/tests/*.test.ts` |
 | Kanban board (status mapping and the evidence rules behind it, run identity, observed-only transitions) | `apps/dashboard/tests/kanban.test.ts` |
 | Kanban lane capacity (true lane count, the render cap, client-only expansion) | `apps/dashboard/tests/kanban-board-volume.spec.ts` |
+| Kanban responsive layout (full-width board, equal lanes, deliberate board-only scroll on a phone) | `apps/dashboard/tests/kanban-responsive.spec.ts` |
 | Dashboard rendering (Playwright) | `apps/dashboard/tests/*.spec.ts` |
 
 CI (`.github/workflows/ci.yml`) runs on every push and pull request to
