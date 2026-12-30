@@ -41,6 +41,7 @@ import {
   deriveKanbanBoard,
   isNeutralStatus,
   KANBAN_STATUS_TONES,
+  laneCards,
   type KanbanCard,
   type KanbanStatus,
 } from "@/lib/kanban";
@@ -70,6 +71,21 @@ export function LiveKanbanBoard() {
 
   const totalCards = board.cards.length;
   const noObservation = board.agents.filter((a) => a.noObservation);
+
+  // Lanes the reader has asked to see in full. This is client-side state
+  // only: the cards are already in memory, so expanding a lane costs no
+  // request, no poll and no API call.
+  const [expandedLanes, setExpandedLanes] = useState<Set<KanbanStatus>>(
+    () => new Set(),
+  );
+
+  const toggleLane = (id: KanbanStatus) =>
+    setExpandedLanes((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   return (
     <section aria-label="Live job board" data-testid="kanban-board">
@@ -121,6 +137,12 @@ export function LiveKanbanBoard() {
       >
         {board.lanes.map((lane) => {
           const tone = KANBAN_STATUS_TONES[lane.id];
+          const expanded = expandedLanes.has(lane.id);
+          const shown = laneCards(board, lane.id, expanded);
+          // The lane's real size, never the number of cards that happen to
+          // be rendered — the count must not quietly disagree with the fleet.
+          const total = lane.totalCount;
+          const truncated = shown.length < total;
           return (
             <section
               key={lane.id}
@@ -140,23 +162,44 @@ export function LiveKanbanBoard() {
                   className={`mc-pill px-2 text-[10px] ${tone.bg} ${tone.text} ${tone.ring}`}
                   data-testid="kanban-lane-count"
                 >
-                  {lane.cards.length}
+                  {total}
                 </span>
               </header>
               <p className="px-3 pt-2 text-[10px] leading-tight text-ink-600">
                 {lane.hint}
               </p>
               <ul className="mc-scroll flex max-h-[26rem] flex-1 flex-col gap-2 overflow-y-auto p-2">
-                {lane.cards.length === 0 ? (
+                {shown.length === 0 ? (
                   <li className="px-1 py-6 text-center text-[11px] text-ink-600">
                     No jobs here
                   </li>
                 ) : (
-                  lane.cards.map((card) => (
+                  shown.map((card) => (
                     <KanbanCardView key={card.id} card={card} />
                   ))
                 )}
               </ul>
+              {truncated ? (
+                <div
+                  className="flex items-center justify-between gap-2 border-t border-ink-800/70 px-3 py-2 text-[10px] text-ink-500"
+                  data-testid="kanban-lane-truncation"
+                >
+                  <span data-testid="kanban-lane-truncation-text">
+                    showing {shown.length} of {total}
+                  </span>
+                  {!expanded ? (
+                    <button
+                      type="button"
+                      onClick={() => toggleLane(lane.id)}
+                      data-testid="kanban-lane-more"
+                      aria-label={`Show all ${total} ${lane.label} jobs`}
+                      className="rounded border border-ink-700/60 px-1.5 py-0.5 text-[10px] text-ink-300 hover:bg-ink-800/60"
+                    >
+                      show all
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
             </section>
           );
         })}

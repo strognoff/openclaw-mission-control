@@ -30,6 +30,24 @@ when the evidence does not support a claim, the card says so explicitly
 instead of being parked in a lane that would imply something we do not
 know.
 
+## Lane capacity — the count is the truth
+
+A lane's count is the number of jobs the lane really holds, **never** the
+number of cards that happened to be rendered. The board renders up to
+**100 cards per lane** by default, which is enough for a whole fleet. A
+lane with more than that says so explicitly — "showing 100 of 143" — rather
+than quietly dropping the rest, and offers a **show all** button that
+reveals the rest of the lane.
+
+The expansion is **client-only**: it re-uses the cards the board already
+holds in memory, so it costs no request, no poll and no API call. Even
+expanded, a lane stays bounded (500 cards), and a lane that exceeds even
+that keeps the same "showing N of M" note, so the number on the board is
+never a claim the board cannot back.
+
+Each lane keeps its own bounded scroll height, so a lane holding a hundred
+cards scrolls inside itself instead of stretching the page.
+
 ## Status mapping
 
 A status is claimed only when the stored evidence supports it. The rules are
@@ -227,6 +245,13 @@ npm run test:activity --workspace apps/dashboard  # browser tests (playwright)
   the lanes, the explicit stale and never-observed cases, colour
   consistency, the read-only guarantee, the phone layout and the sideways
   scroll, and that the timeline and the token/cost panel still work.
+- `tests/kanban-board-volume.spec.ts` — a fleet-sized board: every
+  completed job rendered, the lane count truthful, a capped lane saying how
+  much of it is shown, the rest of it revealed without a single extra
+  request, and the lane still scrolling inside its own bounded height. It
+  runs against a second harness (a second dashboard and fixture API) serving
+  a deliberately bulky fixture, so the default fixture and every test that
+  uses it are untouched.
 
 The browser suite runs against the built dashboard under the `/agents` base
 path, backed by the fixture API. No real credential, host or fleet is
@@ -246,3 +271,16 @@ which fails against a board that claims more than the evidence supports:
 | an explicit `ok` / `error` status | the two outcomes the collector really records |
 | a run that stops with no recorded completion | `completedAt` is `null`, not the snapshot time |
 | older observations leaving the sliding window | the run id does not change |
+
+### Lane capacity regressions
+
+The capacity rules above are locked down by their own regressions, each of
+which fails against a board that quietly hides work or miscounts it:
+
+| Regression | What it pins down |
+| --- | --- |
+| a lane with 61 completed jobs | all 61 are rendered, and the lane's count reads 61 |
+| a lane over the cap | the count stays the true total while the render is capped, and the lane says it is capped |
+| the same lane expanded | every card is revealed from the data already held — nothing is fetched, nothing is added to the board |
+| a lane larger than the expanded cap | the expanded view stays finite, and the count still states the truth |
+| every card in the board | it is counted in exactly one lane |

@@ -18,7 +18,11 @@
  */
 
 import http from "node:http";
-import { buildFixtureData, FIXTURE_ADMIN_KEY } from "./fixture-data.mjs";
+import {
+  buildFixtureData,
+  buildVolumeFixtureData,
+  FIXTURE_ADMIN_KEY,
+} from "./fixture-data.mjs";
 
 function sendJson(res, status, body) {
   const payload = JSON.stringify(body);
@@ -34,9 +38,13 @@ function sendJson(res, status, body) {
  * Start the fixture API.
  *
  * @param {number} port TCP port to bind on 127.0.0.1
+ * @param {{dataset?: "default" | "volume"}} [options] which fixture to serve
  * @returns {Promise<{server: import("node:http").Server, close: () => Promise<void>}>}
  */
-export function startFixtureApi(port) {
+export function startFixtureApi(port, options = {}) {
+  const build =
+    options.dataset === "volume" ? buildVolumeFixtureData : buildFixtureData;
+
   const server = http.createServer((req, res) => {
     const auth = req.headers.authorization || "";
     if (auth !== "Bearer " + FIXTURE_ADMIN_KEY) {
@@ -46,7 +54,7 @@ export function startFixtureApi(port) {
 
     const url = new URL(req.url || "/", "http://127.0.0.1");
     const limit = Number(url.searchParams.get("limit") || "50") || 50;
-    const data = buildFixtureData();
+    const data = build();
     const prefix = "/v1/agents";
 
     if (!url.pathname.startsWith(prefix)) {

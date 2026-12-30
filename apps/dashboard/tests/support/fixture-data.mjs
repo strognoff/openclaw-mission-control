@@ -505,3 +505,121 @@ export function buildFixtureData(nowMs = Date.now()) {
 
   return { agents, snapshots, events, runs };
 }
+
+/**
+ * A deliberately bulky fixture: a fleet-sized board.
+ *
+ * It reproduces the situation a board has to survive when a fleet is bigger
+ * than the per-lane cap:
+ *
+ *   alpha — 61 completed jobs. Every one of them has to be rendered, and
+ *           the lane's count has to read 61 rather than the number of
+ *           cards that happened to fit;
+ *   bravo — 105 scheduled jobs, which is over the per-lane cap, so the
+ *           lane has to say how many of them it is showing and offer to
+ *           show the rest.
+ *
+ * Every name, host and timestamp here is synthetic.
+ */
+export function buildVolumeFixtureData(nowMs = Date.now()) {
+  const t = (offset) => iso(nowMs + offset);
+
+  const completedJobs = Array.from({ length: 61 }, (_, i) =>
+    job({
+      id: `fixture-volume-completed-${i}`,
+      name: `Fixture Volume Completed ${i}`,
+      enabled: true,
+      status: "ok",
+      running: false,
+      lastRunAt: t(-3_600_000 - i * 1_000),
+      nextRunAt: t(600_000 + i * 1_000),
+      lastDurationMs: 12_000,
+      activeDurationMs: null,
+    }),
+  );
+
+  const scheduledJobs = Array.from({ length: 105 }, (_, i) =>
+    job({
+      id: `fixture-volume-scheduled-${i}`,
+      name: `Fixture Volume Scheduled ${i}`,
+      enabled: true,
+      // No outcome recorded: these jobs are waiting, not finished.
+      status: "unknown",
+      running: false,
+      lastRunAt: null,
+      nextRunAt: t(600_000 + i * 1_000),
+      lastDurationMs: null,
+      activeDurationMs: null,
+    }),
+  );
+
+  const agent = (id, name, hostname, currentStatus) => ({
+    id,
+    name,
+    hostname,
+    platform: "linux/x64",
+    openclawVersion: "2026.12.21",
+    currentStatus,
+    currentTask: null,
+    currentActivity: null,
+    currentTool: null,
+    provider: null,
+    model: null,
+    lastHeartbeat: t(-15_000),
+    lastSeen: t(-15_000),
+    createdAt: t(-86_400_000),
+    updatedAt: t(-15_000),
+  });
+
+  const agents = [
+    agent("alpha", "Alpha", "fixture-host-alpha", "WORKING"),
+    agent("bravo", "Bravo", "fixture-host-bravo", "WAITING"),
+  ];
+
+  const snapshots = [
+    {
+      id: "snapshot-volume-alpha-1",
+      agentId: "alpha",
+      collectedAt: t(-10_000),
+      health: "ok",
+      origin: "local",
+      status: "IDLE",
+      name: "Alpha",
+      hostname: "fixture-host-alpha",
+      platform: "linux/x64",
+      openclawVersion: "2026.12.21",
+      task: null,
+      activity: null,
+      tool: null,
+      jobs: completedJobs,
+      gateway: gateway({ lastSuccessAt: t(-10_000) }),
+      resources: resources(),
+      tokens: tokens(),
+      logs: [],
+      errorReason: null,
+    },
+    {
+      id: "snapshot-volume-bravo-1",
+      agentId: "bravo",
+      collectedAt: t(-10_000),
+      health: "ok",
+      origin: "remote",
+      status: "IDLE",
+      name: "Bravo",
+      hostname: "fixture-host-bravo",
+      platform: "linux/x64",
+      openclawVersion: "2026.12.21",
+      task: null,
+      activity: null,
+      tool: null,
+      jobs: scheduledJobs,
+      gateway: gateway({ lastSuccessAt: t(-10_000) }),
+      resources: resources(),
+      tokens: tokens(),
+      logs: [],
+      errorReason: null,
+    },
+  ];
+
+  return { agents, snapshots, events: [], runs: [] };
+}

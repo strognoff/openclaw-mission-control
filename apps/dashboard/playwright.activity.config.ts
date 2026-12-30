@@ -19,13 +19,24 @@ const BASE = (
   process.env.MC_DASHBOARD_BASE_URL || `http://127.0.0.1:${PORT}/agents`
 ).replace(/\/+$/, "");
 
+// A second harness, serving the deliberately bulky fixture: a board with
+// more cards in a lane than the per-lane cap. It is a separate dashboard
+// and API pair so the default fixture — and every test that uses it — is
+// left exactly as it was.
+const VOLUME_PORT = process.env.MC_VOLUME_PORT || "3212";
+const VOLUME_API_PORT = process.env.MC_VOLUME_API_PORT || "8798";
+const VOLUME_BASE = (
+  process.env.MC_VOLUME_DASHBOARD_BASE_URL ||
+  `http://127.0.0.1:${VOLUME_PORT}/agents`
+).replace(/\/+$/, "");
+
 export default defineConfig({
   testDir: "./tests",
   // Anchored on the tests directory, so the match is on the spec file name
   // and not on anything that happens to sit in the path above it (a
   // checkout directory called "token-cost-..." used to pull every other
   // spec into this suite).
-  testMatch: /\/tests\/(agent-activity|kanban-board|token-cost[^/]*)\.spec\.ts$/,
+  testMatch: /\/tests\/(agent-activity|kanban-board[^/]*|token-cost[^/]*)\.spec\.ts$/,
   fullyParallel: false,
   workers: 1,
   reporter: "list",
@@ -35,14 +46,24 @@ export default defineConfig({
     trace: "retain-on-failure",
     channel: process.env.MC_PW_CHANNEL || undefined,
   },
-  webServer: {
-    command: `node tests/support/activity-server.mjs ${PORT} ${API_PORT}`,
-    url: `${BASE}/login`,
-    reuseExistingServer: !process.env.CI,
-    timeout: 180_000,
-    stdout: "pipe",
-    stderr: "pipe",
-  },
+  webServer: [
+    {
+      command: `node tests/support/activity-server.mjs ${PORT} ${API_PORT}`,
+      url: `${BASE}/login`,
+      reuseExistingServer: !process.env.CI,
+      timeout: 180_000,
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+    {
+      command: `node tests/support/activity-server.mjs ${VOLUME_PORT} ${VOLUME_API_PORT} volume`,
+      url: `${VOLUME_BASE}/login`,
+      reuseExistingServer: !process.env.CI,
+      timeout: 180_000,
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  ],
   projects: [
     {
       name: "chromium",

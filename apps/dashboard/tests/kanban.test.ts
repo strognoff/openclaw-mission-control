@@ -25,6 +25,9 @@ import {
   deriveKanbanBoard,
   isBoardJob,
   KANBAN_LANES,
+  laneCards,
+  MAX_CARDS_PER_LANE,
+  MAX_CARDS_PER_LANE_EXPANDED,
   MAX_TRANSITIONS,
 } from "@/lib/kanban";
 import { STALE_AFTER_MS } from "@/lib/live-state";
@@ -747,6 +750,9 @@ describe("deriveKanbanBoard — bounded output", () => {
     expect(board.lanes.find((l) => l.id === "completed")?.cards).toHaveLength(5);
     // The full card list is not silently truncated by the lane cap.
     expect(board.cards).toHaveLength(12);
+    // The lane's own count is the truth, not the capped render size.
+    expect(board.lanes.find((l) => l.id === "completed")?.totalCount).toBe(12);
+    expect(board.lanes.find((l) => l.id === "completed")?.truncated).toBe(true);
   });
 
   it("caps the retained transition history", () => {
@@ -774,6 +780,110 @@ describe("deriveKanbanBoard — bounded output", () => {
 
     expect(board.transitions).toHaveLength(4);
     expect(MAX_TRANSITIONS).toBeGreaterThan(0);
+  });
+});
+
+describe("deriveKanbanBoard — lane volume and truthful counts", () => {
+  /** `count` jobs whose last run succeeded. */
+  function completedJobs(count: number) {
+    return Array.from({ length: count }, (_, i) =>
+      job({
+        id: `j-${i}`,
+        name: `Job ${i}`,
+        status: "ok",
+        lastRunAt: iso(-60_000),
+      }),
+    );
+  }
+
+  function boardWith(jobs: JobSummary[], maxCardsPerLane?: number) {
+    return deriveKanbanBoard(
+      [snapshot({ agentId: "alpha", collectedAt: iso(-10_000), jobs })],
+      { nowMs: NOW, ...(maxCardsPerLane === undefined ? {} : { maxCardsPerLane }) },
+    );
+  }
+
+  it("renders every job of a lane with more than sixty cards", () => {
+    const board = boardWith(completedJobs(61));
+    const lane = board.lanes.find((l) => l.id === "completed");
+
+    // All of them are on the board and none of them is hidden.
+    expect(lane?.totalCount).toBe(61);
+    expect(lane?.cards).toHaveLength(61);
+    expect(lane?.truncated).toBe(false);
+    expect(board.cards).toHaveLength(61);
+  });
+
+  it("keeps the default lane cap high enough for a whole fleet", () => {
+    expect(MAX_CARDS_PER_LANE).toBeGreaterThanOrEqual(100);
+  });
+
+  it("counts the lane truthfully even when the cap hides cards", () => {
+    const board = boardWith(completedJobs(150), 3);
+    const lane = board.lanes.find((l) => l.id === "completed");
+
+    // The count is the truth about the lane, not the capped render size.
+    expect(lane?.totalCount).toBe(150);
+    expect(lane?.cards).toHaveLength(3);
+    expect(lane?.truncated).toBe(true);
+  });
+
+  it("caps a lane at the default limit and says that it is capped", () => {
+    const board = boardWith(completedJobs(150));
+    const lane = board.lanes.find((l) => l.id === "completed");
+
+    expect(lane?.totalCount).toBe(150);
+    expect(lane?.cards).toHaveLength(MAX_CARDS_PER_LANE);
+    expect(lane?.truncated).toBe(true);
+  });
+
+  it("expands a lane from the cards it already holds", () => {
+    const board = boardWith(completedJobs(150));
+
+    const collapsed = laneCards(board, "completed", false);
+    const expanded = laneCards(board, "completed", true);
+
+    expect(collapsed).toHaveLength(MAX_CARDS_PER_LANE);
+    expect(expanded).toHaveLength(150);
+
+    // The expansion is a view of cards already in memory: nothing is added
+    // to the board and nothing is fetched.
+    expect(expanded).toHaveLength(board.cards.length);
+    const expandedIds = new Set(expanded.map((c) => c.id));
+    expect(expandedIds.size).toBe(150);
+    for (const card of collapsed) {
+      expect(expandedIds.has(card.id)).toBe(true);
+    }
+  });
+
+  it("keeps the expanded view finite", () => {
+    const board = boardWith(completedJobs(600));
+    const lane = board.lanes.find((l) => l.id === "completed");
+
+    expect(lane?.totalCount).toBe(600);
+    expect(lane?.cards).toHaveLength(MAX_CARDS_PER_LANE);
+    // Even expanded, the lane stays bounded.
+    expect(laneCards(board, "completed", true)).toHaveLength(
+      MAX_CARDS_PER_LANE_EXPANDED,
+    );
+  });
+
+  it("counts every card in exactly one lane", () => {
+    const board = boardWith([
+      ...completedJobs(61),
+      job({
+        id: "s-1",
+        name: "Waiting Job",
+        status: "unknown",
+        lastRunAt: null,
+        nextRunAt: iso(600_000),
+      }),
+    ]);
+
+    const total = board.lanes.reduce((sum, lane) => sum + lane.totalCount, 0);
+    expect(total).toBe(board.cards.length);
+    expect(board.lanes.find((l) => l.id === "completed")?.totalCount).toBe(61);
+    expect(board.lanes.find((l) => l.id === "scheduled")?.totalCount).toBe(1);
   });
 });
 

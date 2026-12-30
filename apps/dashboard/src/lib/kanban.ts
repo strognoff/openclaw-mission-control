@@ -141,8 +141,23 @@ export const KANBAN_STATUS_TONES: Record<
   },
 };
 
-/** Maximum cards rendered per lane. */
-export const MAX_CARDS_PER_LANE = 50;
+/**
+ * Maximum cards rendered per lane by default.
+ *
+ * The cap bounds the page; it does not hide work. The lane's count always
+ * shows how many jobs the lane really holds, and a lane that is over the
+ * cap says so ("showing 100 of 143") and can be expanded by the reader.
+ */
+export const MAX_CARDS_PER_LANE = 100;
+
+/**
+ * Maximum cards rendered per lane once the reader asks to see the rest.
+ *
+ * The expansion is client-only — it re-uses the cards the board already
+ * holds — but it is still finite, so a lane with a pathological number of
+ * jobs cannot grow the page without limit.
+ */
+export const MAX_CARDS_PER_LANE_EXPANDED = 500;
 
 /** Maximum transitions kept in the bounded recent history. */
 export const MAX_TRANSITIONS = 24;
@@ -248,7 +263,23 @@ export interface KanbanBoard {
     id: KanbanStatus;
     label: string;
     hint: string;
+    /**
+     * The cards this lane shows by default, in board order.
+     *
+     * At most `MAX_CARDS_PER_LANE` of them — see `totalCount` for how
+     * many the lane really holds.
+     */
     cards: KanbanCard[];
+    /**
+     * How many jobs this lane really holds.
+     *
+     * This is the whole truth about the lane, never the capped number of
+     * cards that happen to be rendered, so the count on the board can
+     * never disagree with the fleet.
+     */
+    totalCount: number;
+    /** True when the per-lane cap hides cards from this lane. */
+    truncated: boolean;
   }[];
   /** Bounded, newest-first list of observed transitions. */
   transitions: KanbanTransition[];
@@ -778,14 +809,20 @@ export function deriveKanbanBoard(
     (a, b) => (parseMs(b.at) ?? 0) - (parseMs(a.at) ?? 0),
   );
 
-  const lanes = KANBAN_LANES.map((lane) => ({
-    id: lane.id,
-    label: lane.label,
-    hint: lane.hint,
-    cards: sortCards(
-      cards.filter((c) => c.status === lane.id),
-    ).slice(0, Math.max(0, maxCardsPerLane)),
-  }));
+  const lanes = KANBAN_LANES.map((lane) => {
+    const all = sortCards(cards.filter((c) => c.status === lane.id));
+    const visible = all.slice(0, Math.max(0, maxCardsPerLane));
+    return {
+      id: lane.id,
+      label: lane.label,
+      hint: lane.hint,
+      cards: visible,
+      // The count is the truth about the lane, never the capped number of
+      // cards that happen to be rendered.
+      totalCount: all.length,
+      truncated: all.length > visible.length,
+    };
+  });
 
   const cardsByAgent = new Map<string, KanbanCard[]>();
   for (const card of cards) {
@@ -838,6 +875,30 @@ export function deriveKanbanBoard(
     notScheduledCount,
     notScheduledNames,
   };
+}
+
+/**
+ * The cards a lane shows, with the reader's "show all" applied or not.
+ *
+ * The expanded list is built from the cards the board already holds, so
+ * revealing more of a lane costs no request and no poll — it is purely a
+ * client-side view of data that is already in memory. It is still finite
+ * (see `MAX_CARDS_PER_LANE_EXPANDED`), so a lane with a pathological
+ * number of jobs cannot grow the page without limit.
+ */
+export function laneCards(
+  board: KanbanBoard,
+  laneId: KanbanStatus,
+  expanded: boolean,
+): KanbanCard[] {
+  if (!expanded) {
+    const lane = board.lanes.find((l) => l.id === laneId);
+    return lane ? lane.cards : [];
+  }
+  return sortCards(board.cards.filter((c) => c.status === laneId)).slice(
+    0,
+    MAX_CARDS_PER_LANE_EXPANDED,
+  );
 }
 
 /**

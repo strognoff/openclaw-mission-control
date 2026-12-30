@@ -26,6 +26,8 @@ const dashboardDir = path.resolve(here, "..", "..");
 
 const webPort = process.argv[2] || process.env.MC_ACTIVITY_PORT || "3211";
 const apiPort = process.argv[3] || process.env.MC_ACTIVITY_API_PORT || "8797";
+// Which fixture the API serves: "default" or "volume" (a fleet-sized one).
+const dataset = process.argv[4] || process.env.MC_ACTIVITY_DATASET || "default";
 
 const standaloneApp = path.join(
   dashboardDir,
@@ -59,7 +61,7 @@ if (fs.existsSync(publicSrc)) {
   });
 }
 
-const fixture = await startFixtureApi(Number(apiPort));
+const fixture = await startFixtureApi(Number(apiPort), { dataset });
 
 const env = {
   ...process.env,
