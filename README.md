@@ -320,14 +320,29 @@ the same live-stream provider. Switching between them costs no extra
 request, no extra poll and no API change, and the board is read-only —
 cards are not draggable and nothing is written.
 
-A status is only claimed when the stored evidence supports it. A host whose
-observation is stale, or that was never observed at all, is shown as
-explicitly unknown rather than guessed at, and each bot keeps one colour
-everywhere it appears.
+A status is only claimed when the stored evidence supports it, and the
+board fails closed rather than guessing:
 
-Full details — the status mapping, the run identities, the
-observed-only transition rules, the duplicate handling and the keyboard and
-mobile behaviour — are in
+- **Completed** needs both a recognised success status and a valid
+  completion time. A completion time on its own is never enough — the same
+  field also carries skipped and cancelled runs, and records whose outcome
+  could not be determined.
+- **Scheduled** needs the job to be enabled *and* either a concrete
+  next-run time or an explicit queued/pending status. Enabled on its own
+  says only that the job has not been retired.
+- A run that was skipped or cancelled is neither completed nor blocked, and
+  a failure label overrides a contradictory success status.
+
+Anything else — a stale or unavailable observation, a host never observed at
+all, or a record that supports none of the above — is shown as explicitly
+unknown rather than guessed at, and each bot keeps one colour everywhere it
+appears. The completion time on a card is the collector's own recorded
+completion for that run, and is left empty when it cannot be attributed;
+the snapshot time is never substituted for it.
+
+Full details — the status mapping and the native status vocabulary, the
+run identities, the observed-only transition rules, the duplicate handling
+and the keyboard and mobile behaviour — are in
 [`docs/live-kanban.md`](docs/live-kanban.md).
 
 ---
@@ -550,7 +565,7 @@ npx tsc --noEmit -p packages/collector/tsconfig.json   # type-check one workspac
 | Snapshot schema (new and legacy shapes) | `apps/api/src/snapshot-schema.test.ts` |
 | API routes | `apps/api/src/server.test.ts` |
 | Dashboard formatting and live-state derivation | `apps/dashboard/tests/*.test.ts` |
-| Kanban board (status mapping, run identity, observed-only transitions) | `apps/dashboard/tests/kanban.test.ts` |
+| Kanban board (status mapping and the evidence rules behind it, run identity, observed-only transitions) | `apps/dashboard/tests/kanban.test.ts` |
 | Dashboard rendering (Playwright) | `apps/dashboard/tests/*.spec.ts` |
 
 CI (`.github/workflows/ci.yml`) runs on every push and pull request to
