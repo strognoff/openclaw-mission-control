@@ -90,6 +90,38 @@ test.describe("live kanban board with a fleet-sized lane", () => {
     await expect(scheduled.getByTestId("kanban-card")).toHaveCount(2);
   });
 
+  for (const viewport of [{width:1440,height:900}, {width:1920,height:1080}, {width:390,height:844}]) {
+    test(`whole cards, height changes and persistence at ${viewport.width}px`, async ({page}) => {
+      await page.setViewportSize(viewport);
+      const control = page.getByTestId("kanban-height-control");
+      const scroller = lane(page, "completed").getByTestId("kanban-lane-list");
+      const countVisible = () => scroller.evaluate(el => {
+        const bounds = el.getBoundingClientRect();
+        return Array.from(el.querySelectorAll(":scope > li")).filter(card => {
+          const box = card.getBoundingClientRect();
+          return box.top >= bounds.top - 1 && box.bottom <= bounds.bottom + 1;
+        }).length;
+      });
+      await expect(control).toHaveValue("6");
+      await expect.poll(countVisible).toBe(6);
+      const initialHeight = await scroller.evaluate(el => el.clientHeight);
+      await control.selectOption("10");
+      await expect.poll(countVisible).toBe(10);
+      expect(await scroller.evaluate(el => el.clientHeight)).toBeGreaterThan(initialHeight);
+      await page.reload();
+      await expect(control).toHaveValue("10");
+      await expect.poll(countVisible).toBe(10);
+      await page.getByTestId("kanban-height-reset").click();
+      await expect(control).toHaveValue("6");
+      await expect.poll(countVisible).toBe(6);
+      const geometry = await page.evaluate(() => ({
+        width: document.documentElement.scrollWidth,
+        viewport: document.documentElement.clientWidth,
+      }));
+      expect(geometry.width).toBeLessThanOrEqual(geometry.viewport + 1);
+    });
+  }
+
   test("keeps the lane scrollable rather than growing the page", async ({
     page,
   }) => {
@@ -106,7 +138,7 @@ test.describe("live kanban board with a fleet-sized lane", () => {
     // hundred cards in it.
     expect(box.overflowY).toBe("auto");
     expect(box.clientHeight).toBeGreaterThan(0);
-    expect(box.clientHeight).toBeLessThanOrEqual(26 * 16 + 1);
+    expect(box.clientHeight).toBeLessThanOrEqual(44 * 16 + 1);
     expect(box.scrollHeight).toBeGreaterThan(box.clientHeight);
   });
 });

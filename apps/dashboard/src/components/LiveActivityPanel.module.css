@@ -30,8 +30,8 @@
 }
 
 /* The desktop lane flex geometry is untouched. On phones the same board
-   remains intentionally horizontally scrollable. Remove the normal 26rem
-   list cap only while expanded and use the available vertical space. */
+   remains intentionally horizontally scrollable. Remove the normal measured
+   card limit only while expanded and use the available vertical space. */
 .expanded :global([data-testid="kanban-scroll"]) {
   height: max(16rem, calc(100vh - 9rem));
   height: max(16rem, calc(100dvh - 9rem));
@@ -40,3 +40,10 @@
   min-height: 0;
   max-height: none;
 }
+
+/* Card height varies with text wrapping and status. The lane measures the
+   requested whole cards; the fallback only applies before hydration. */
+.laneList {
+  max-height: var(--kanban-list-limit, 44rem);
+}
+.laneList > li { flex-shrink: 0; }

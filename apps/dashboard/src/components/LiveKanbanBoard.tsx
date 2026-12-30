@@ -22,7 +22,8 @@
  * a tab stop.
  */
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import styles from "./LiveActivityPanel.module.css";
 import {
   useAgents,
   useNow,
@@ -58,7 +59,61 @@ const LANE_ICON: Record<KanbanStatus, React.ReactNode> = {
   unknown: <ActivityIcon className="h-3.5 w-3.5" />,
 };
 
+const HEIGHT_KEY = "mc:kanban-visible-cards";
+const HEIGHT_OPTIONS = [6, 8, 10, 12] as const;
+type VisibleCards = (typeof HEIGHT_OPTIONS)[number];
+
+function isVisibleCards(value: number): value is VisibleCards {
+  return HEIGHT_OPTIONS.some(option => option === value);
+}
+
+/** Fit whole cards, including mixed-height ad hoc receipts, rather than
+ * assuming every card has a fixed pixel height. No new data requests. */
+function LaneList({ visibleCards, children }: { visibleCards: VisibleCards; children: ReactNode }) {
+  const ref = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    const list = ref.current;
+    if (!list) return;
+    const cards = Array.from(list.children).filter(el =>
+      el.matches('[data-testid="kanban-card"], [data-testid="adhoc-card"]')
+    ).slice(0, visibleCards);
+    const measure = () => {
+      if (cards.length < visibleCards) {
+        list.style.removeProperty("--kanban-list-limit");
+        return;
+      }
+      const css = getComputedStyle(list);
+      const gap = parseFloat(css.rowGap) || 0;
+      const padding = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0);
+      const height = Math.ceil(cards.reduce((sum, card) => sum + card.getBoundingClientRect().height, 0)
+        + gap * (cards.length - 1) + padding);
+      if (height > 0) list.style.setProperty("--kanban-list-limit", height + "px");
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    cards.forEach(card => observer.observe(card));
+    return () => observer.disconnect();
+  }, [visibleCards, children]);
+
+  return <ul ref={ref} data-testid="kanban-lane-list"
+    className={`mc-scroll flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2 ${styles.laneList}`}>
+    {children}
+  </ul>;
+}
+
 export function LiveKanbanBoard() {
+  const [visibleCards, setVisibleCards] = useState<VisibleCards>(6);
+  useEffect(() => {
+    try {
+      const value = Number(localStorage.getItem(HEIGHT_KEY));
+      if (isVisibleCards(value)) setVisibleCards(value);
+    } catch { /* private browsing */ }
+  }, []);
+  function changeHeight(value: number) {
+    if (!isVisibleCards(value)) return;
+    setVisibleCards(value);
+    try { localStorage.setItem(HEIGHT_KEY, String(value)); } catch { /* private browsing */ }
+  }
   const snapshots = useSnapshots();
   const now = useNow();
   const agents = useAgents();
@@ -164,6 +219,20 @@ export function LiveKanbanBoard() {
         {adhoc.truncated && <> Recent ad hoc receipts capped for display (10 per bot).</>}
       </p>
 
+      <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-ink-400">
+        <label htmlFor="kanban-visible-cards">Cards per column</label>
+        <select id="kanban-visible-cards" value={visibleCards}
+          data-testid="kanban-height-control" onChange={event => changeHeight(Number(event.target.value))}
+          className="rounded-lg border border-ink-700/60 bg-ink-900 px-2 py-1.5 text-ink-100 focus-visible:outline-indigo-400">
+          {HEIGHT_OPTIONS.map(count => <option key={count} value={count}>{count} cards</option>)}
+        </select>
+        <button type="button" onClick={() => changeHeight(6)}
+          data-testid="kanban-height-reset" disabled={visibleCards === 6}
+          className="rounded-lg border border-ink-700/60 px-2 py-1.5 text-ink-200 hover:bg-ink-800/60 disabled:opacity-40">
+          Reset height
+        </button>
+      </div>
+
       {/* The board itself. Scrollable sideways, and keyboard scrollable.
 
           The lanes share the available width equally once there is a
@@ -219,7 +288,7 @@ export function LiveKanbanBoard() {
               <p className="px-3 pt-2 text-[10px] leading-tight text-ink-600">
                 {lane.hint}
               </p>
-              <ul className="mc-scroll flex max-h-[26rem] flex-1 flex-col gap-2 overflow-y-auto p-2">
+              <LaneList visibleCards={visibleCards}>
                 {mixed.length === 0 ? (
                   <li className="px-1 py-6 text-center text-[11px] text-ink-600">
                     No jobs here
@@ -229,7 +298,7 @@ export function LiveKanbanBoard() {
                     ? <AdhocCardView key={`adhoc:${entry.card.key}`} card={entry.card}/>
                     : <KanbanCardView key={`cron:${entry.card.runId}`} card={entry.card} now={now}/>)
                 )}
-              </ul>
+              </LaneList>
               {truncated ? (
                 <div
                   className="flex items-center justify-between gap-2 border-t border-ink-800/70 px-3 py-2 text-[10px] text-ink-500"

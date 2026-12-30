@@ -361,7 +361,10 @@ costs no request, no poll and no API call. Even expanded, a lane stays
 bounded, and a lane that exceeds that bound keeps the same "showing N of M"
 note, so the number on the board is never a claim the board cannot back.
 Each lane scrolls inside its own bounded height rather than stretching the
-page. The Live Activity **Fullscreen** control expands the existing panel
+page. The Kanban **Cards per column** control starts at six whole cards, with 8,
+10 or 12-card height options and **Reset height**. The selection persists
+locally in the browser; the lanes keep their own vertical scrolling and
+the control never requests extra bot data. The Live Activity **Fullscreen** control expands the existing panel
 using native browser fullscreen, with a fixed accessible fallback for browsers
 that do not support it. Escape/Exit restores focus and normal layout; the same
 live stream and board are reused.
