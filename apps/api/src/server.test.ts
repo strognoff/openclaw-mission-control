@@ -797,6 +797,25 @@ describe("snapshot ingest (pull collector)", () => {
     expect(stored.gateway.status).toBe("ready");
   });
 
+  it("stores optional ad hoc receipts with only the safe projection", async () => {
+    const stamp="2026-12-29T16:19:59.000Z";
+    const t=Date.parse(stamp);
+    const send=await app.app.inject({
+      method:"POST",url:"/v1/agents/snapshots",headers:{authorization:`Bearer ${ADMIN_KEY}`},
+      payload:{snapshots:[{...SNAPSHOT,collectedAt:stamp,adhocRuns:{
+        source:"agent-run-receipts",readAtMs:t,windowHours:24,truncated:false,runs:[
+          {id:"abcde01234567890",label:"private-token-example",outcome:"timed_out",state:"completed",
+           startedAtMs:t-2000,endedAtMs:t-1000,prompt:"secret fixture",sessionKey:"secret fixture"},
+        ]}}]},
+    });
+    expect(send.statusCode).toBe(202);
+    const read=await app.app.inject({method:"GET",url:"/v1/agents/quinn-local/snapshots",headers:{authorization:`Bearer ${ADMIN_KEY}`}});
+    expect(read.statusCode).toBe(200);
+    const stored=read.json().snapshots.find((s:any)=>s.collectedAt===stamp);
+    expect(stored.adhocRuns.runs).toEqual([{id:"abcde01234567890",label:"Orion ad hoc task",outcome:"timed_out",state:"blocked",startedAtMs:t-2000,endedAtMs:t-1000}]);
+    expect(JSON.stringify(stored.adhocRuns)).not.toContain("secret");
+  });
+
   it("rejects a malformed snapshot", async () => {
     const { collectedAt, ...noStamp } = SNAPSHOT;
     void collectedAt;

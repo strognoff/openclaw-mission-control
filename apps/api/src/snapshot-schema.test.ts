@@ -268,3 +268,15 @@ describe("usage block in the snapshot schema", () => {
     expect(parsed.success).toBe(false);
   });
 });
+
+describe("ad hoc receipt section", () => {
+  it("preserves only the fixed allowlisted receipt metadata", async () => {
+    const { normaliseAdhocRuns } = await import("@openclaw-mc/shared");
+    const t=Date.parse("2026-12-30T12:00:00Z");
+    const payload=normaliseAdhocRuns({source:"agent-run-receipts",readAtMs:t,windowHours:24,truncated:false,runs:[
+      {id:"abcdef0123456789",label:"secret-token-123",state:"completed",outcome:"timed_out",startedAtMs:t-2000,endedAtMs:t-1000,sessionKey:"private",prompt:"private"},
+    ]});
+    expect(payload?.runs[0]).toEqual({id:"abcdef0123456789",label:"Orion ad hoc task",state:"blocked",outcome:"timed_out",startedAtMs:t-2000,endedAtMs:t-1000});
+    expect(JSON.stringify(payload)).not.toContain("private");
+  });
+});

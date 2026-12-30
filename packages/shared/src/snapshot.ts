@@ -1,3 +1,4 @@
+import type { AdhocRuns } from "./adhoc.js";
 /**
  * OpenClaw Mission Control — snapshot contract.
  *
@@ -320,6 +321,8 @@ export interface AgentSnapshot {
   tool: string | null;
   /** Scheduled jobs visible on this host. */
   jobs: JobSummary[];
+  /** Optional bounded native ad hoc receipts; null means unavailable. */
+  adhocRuns?: AdhocRuns | null;
   /** Gateway health. */
   gateway: GatewaySummary | null;
   /** Host resources. */
@@ -373,6 +376,8 @@ export interface SnapshotRecord {
   activity: string | null;
   tool: string | null;
   jobs: JobSummary[];
+  /** Optional bounded native ad hoc receipts; null means unavailable. */
+  adhocRuns?: AdhocRuns | null;
   gateway: GatewaySummary | null;
   resources: ResourceSummary | null;
   tokens: TokenSummary | null;

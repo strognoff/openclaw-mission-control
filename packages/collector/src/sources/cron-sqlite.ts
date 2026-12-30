@@ -17,6 +17,7 @@
  * "the helper did not run" stay distinguishable.
  */
 
+import { normaliseAdhocRuns, type AdhocRuns } from "@openclaw-mc/shared";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -59,6 +60,7 @@ export interface CronReadResult {
   truncated: boolean;
   /** Epoch ms at which the rows were read. */
   readAtMs: number;
+  adhocRuns?: AdhocRuns | null;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -188,6 +190,7 @@ export function parseCronEnvelope(
   return {
     ok,
     rows: ok ? rows : [],
+    ...(parsed.adhocRuns === undefined ? {} : { adhocRuns: normaliseAdhocRuns(parsed.adhocRuns) }),
     error,
     truncated: parsed.truncated === true,
     readAtMs:

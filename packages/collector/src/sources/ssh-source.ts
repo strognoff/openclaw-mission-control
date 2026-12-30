@@ -44,6 +44,7 @@ import { fileURLToPath } from "node:url";
 
 import { projectSnapshot } from "../allowlist.js";
 import { deriveAgentStatus, mapCronJob } from "./local-source.js";
+import { normaliseAdhocRuns, type AdhocRuns } from "@openclaw-mc/shared";
 import { normaliseUsage, USAGE_MAX_MODELS } from "./usage-sqlite.js";
 import type { PollContext, SourceAdapter } from "../types.js";
 import type {
@@ -504,6 +505,7 @@ export function parseRemoteEnvelope(
   gateway: Record<string, unknown> | null;
   resources: Record<string, unknown> | null;
   usage: UsageSummary | null;
+  adhocRuns?: AdhocRuns | null;
   hostname: string | null;
   platform: string | null;
   error: string | null;
@@ -552,6 +554,7 @@ export function parseRemoteEnvelope(
     gateway,
     resources,
     usage,
+    ...(parsed.adhocRuns === undefined ? {} : { adhocRuns: normaliseAdhocRuns(parsed.adhocRuns) }),
     hostname: typeof parsed.hostname === "string" ? parsed.hostname : null,
     platform: typeof parsed.platform === "string" ? parsed.platform : null,
     error,
@@ -778,6 +781,7 @@ export class SshSource implements SourceAdapter {
       activity: decision.activity,
       tool: null,
       jobs,
+      adhocRuns: envelope.adhocRuns,
       gateway,
       resources,
       tokens: envelope.usage

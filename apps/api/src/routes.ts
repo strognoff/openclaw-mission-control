@@ -11,6 +11,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   EVENT_TYPES,
   AGENT_STATUSES,
+  normaliseAdhocRuns,
   type EventType,
   type AgentStatus,
 } from "@openclaw-mc/shared";
@@ -101,6 +102,7 @@ function serializeSnapshot(row: {
   activity: string | null;
   tool: string | null;
   jobs: string;
+  adhocRuns?: string | null;
   gateway: string | null;
   resources: string | null;
   tokens: string | null;
@@ -130,6 +132,7 @@ function serializeSnapshot(row: {
     activity: row.activity,
     tool: row.tool,
     jobs: parse<unknown[]>(row.jobs, []),
+    adhocRuns: normaliseAdhocRuns(parse<unknown>(row.adhocRuns ?? null, null)),
     gateway: parse<unknown>(row.gateway, null),
     resources: parse<unknown>(row.resources, null),
     tokens: parse<unknown>(row.tokens, null),
@@ -546,6 +549,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
             activity: snap.activity,
             tool: snap.tool,
             jobs: JSON.stringify(snap.jobs),
+            adhocRuns: snap.adhocRuns ? JSON.stringify(snap.adhocRuns) : null,
             gateway: snap.gateway ? JSON.stringify(snap.gateway) : null,
             resources: snap.resources ? JSON.stringify(snap.resources) : null,
             tokens: snap.tokens ? JSON.stringify(snap.tokens) : null,

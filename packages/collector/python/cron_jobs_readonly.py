@@ -149,12 +149,17 @@ def envelope(ok: bool, now_ms: int, rows, truncated: bool, error):
 def fit_bytes(payload: dict, max_bytes: int):
     """Drop rows from the tail until the encoded envelope fits the cap."""
     encoded = json.dumps(payload, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > max_bytes and payload.get("adhocRuns") is not None:
+        payload["adhocRuns"] = None
+        encoded = json.dumps(payload, separators=(",", ":"))
     while len(encoded.encode("utf-8")) > max_bytes and payload["rows"]:
         payload["rows"].pop()
         payload["truncated"] = True
         encoded = json.dumps(payload, separators=(",", ":"))
     return payload, encoded
 
+
+from adhoc_runs_readonly import read_adhoc_runs
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
@@ -188,6 +193,7 @@ def main(argv=None) -> int:
         truncated = len(rows) > max_rows
         jobs = [to_job(r, now_ms) for r in rows[:max_rows]]
         payload = envelope(True, now_ms, jobs, truncated, None)
+        payload["adhocRuns"] = read_adhoc_runs(args.db, now_ms)
         payload, encoded = fit_bytes(payload, max_bytes)
     except Exception as exc:  # reported as a label, never raised
         payload = envelope(False, now_ms, [], False, short_error(exc, args.db))

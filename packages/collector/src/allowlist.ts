@@ -16,7 +16,7 @@
  *  - Unknown keys never appear in the output.
  */
 
-import { sanitise, AGENT_STATUSES } from "@openclaw-mc/shared";
+import { sanitise, AGENT_STATUSES, normaliseAdhocRuns } from "@openclaw-mc/shared";
 import type {
   AgentSnapshot,
   GatewaySource,
@@ -332,6 +332,7 @@ export function projectSnapshot(raw: unknown): AgentSnapshot {
     activity: safeString(raw.activity, MAX_LABEL),
     tool: safeString(raw.tool, 64),
     jobs: projectJobs(raw.jobs),
+    ...(raw.adhocRuns === undefined ? {} : { adhocRuns: normaliseAdhocRuns(raw.adhocRuns) }),
     gateway: projectGateway(raw.gateway),
     resources: projectResources(raw.resources),
     tokens: projectTokens(raw.tokens),

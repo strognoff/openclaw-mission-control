@@ -38,6 +38,7 @@ import {
 } from "@/components/icons";
 import { agentAccent, agentInitial } from "@/lib/agent-colors";
 import { londonLabelWithAbbreviation } from "@/lib/london-time";
+import { AdhocActivity } from "./AdhocActivity";
 import {
   deriveKanbanBoard,
   isNeutralStatus,
@@ -235,6 +236,8 @@ export function LiveKanbanBoard() {
           );
         })}
       </div>
+
+      <AdhocActivity />
 
       {/* Recent, bounded history of observed transitions. */}
       {board.transitions.length > 0 ? (

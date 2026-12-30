@@ -366,6 +366,16 @@ using native browser fullscreen, with a fixed accessible fallback for browsers
 that do not support it. Escape/Exit restores focus and normal layout; the same
 live stream and board are reused.
 
+**Ad hoc activity** shows bounded, recent explicit Orion-task run receipts
+from each host's local runtime audit database, separate from the cron board.
+The collector reads only structured timing/status metadata in the same
+collection and SSH call. Task labels are selected from a fixed safe vocabulary;
+no raw identifiers, prompts or log bodies are included. A run marked finished
+successfully is a runtime outcome, not proof that its deliverable was verified.
+Stale/unconfirmed receipts are explicit. Direct chat work is not inferred
+without reliable provenance. Older snapshots without this optional field
+show ad hoc data unavailable, never a made-up zero.
+
 **The board fills the window.** The dashboard uses the full width of the
 browser window — the only gutter is the page's own responsive padding — so
 the board is not a narrow column floating in a wide empty margin. From a

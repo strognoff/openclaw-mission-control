@@ -11,7 +11,7 @@
  */
 
 import { z } from "zod";
-import { AGENT_STATUSES } from "@openclaw-mc/shared";
+import { AGENT_STATUSES, normaliseAdhocRuns } from "@openclaw-mc/shared";
 
 /** Maximum snapshots accepted in one ingest call. */
 export const MAX_SNAPSHOT_BATCH = 20;
@@ -145,6 +145,7 @@ export const snapshotSchema = z.object({
   activity: z.string().max(200).nullable(),
   tool: z.string().max(64).nullable(),
   jobs: z.array(jobSummarySchema).max(200),
+  adhocRuns: z.unknown().transform(normaliseAdhocRuns).optional(),
   gateway: gatewaySummarySchema.nullable(),
   resources: resourceSummarySchema.nullable(),
   tokens: tokenSummarySchema.nullable(),

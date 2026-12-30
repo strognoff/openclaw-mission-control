@@ -44,6 +44,7 @@ import type {
  * so a job that was not seen cannot be reported as "nothing running".
  */
 export interface CronObservation {
+  adhocRuns?: import("@openclaw-mc/shared").AdhocRuns | null;
   rows: unknown[];
   truncated: boolean;
 }
@@ -295,10 +296,12 @@ export class LocalSource implements SourceAdapter {
     let cronRows: unknown[] = [];
     let cronTruncated = false;
     let cronFailed = false;
+    let adhocRuns: CronObservation["adhocRuns"];
     try {
       const observation = await this.probe.cronJobs(ctx.now);
       cronRows = Array.isArray(observation?.rows) ? observation.rows : [];
       cronTruncated = observation?.truncated === true;
+      adhocRuns = observation?.adhocRuns;
     } catch {
       cronFailed = true;
     }
@@ -325,6 +328,7 @@ export class LocalSource implements SourceAdapter {
       activity: decision.activity,
       tool: null,
       jobs,
+      adhocRuns,
       gateway,
       resources,
       tokens,

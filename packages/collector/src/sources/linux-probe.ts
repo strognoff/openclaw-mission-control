@@ -204,7 +204,7 @@ export class LinuxProbe implements LocalProbe {
       // A short, fixed label: the raw helper message can name a path.
       throw new Error("cron read failed");
     }
-    return { rows: result.rows, truncated: result.truncated };
+    return { rows: result.rows, truncated: result.truncated, adhocRuns: result.adhocRuns };
   }
 
   async gateway(): Promise<GatewaySummary | null> {
