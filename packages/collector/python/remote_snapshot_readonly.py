@@ -810,6 +810,7 @@ ADHOC_CATEGORIES = {
     "pv": "Positive Vibes", "positive-vibes": "Positive Vibes",
     "bd": "Big Dino", "big-dino": "Big Dino", "finance": "Finance",
     "truck": "Big Dino", "friends": "Big Dino",
+    "bdf": "Big Dino", "bdt": "Big Dino",
     "cleanup": "Cleanup", "analytics": "Analytics", "heartbeat": "Heartbeat",
 }
 ADHOC_ACTIONS = {
@@ -896,6 +897,56 @@ ADHOC_DESCRIPTIVE_TITLES = [
     ('Dark Brief', ['recovery'], 'Dark Brief · Recover video pipeline'),
     ('LinkedIn', ['recovery'], 'LinkedIn · Recover daily news video'),
     ('Mission Control', ['build'], 'Mission Control · Prepare dashboard build'),
+    ('Finance', ['secure', 'staging'], 'Finance · Prepare secure staging'),
+    ('Finance', ['evidence', 'import'], 'Finance · Import evidence'),
+    ('Finance', ['receipt', 'preview'], 'Finance · Review receipt preview'),
+    ('Finance', ['ledger'], 'Finance · Work on finance ledger'),
+    ('Finance', ['auth', 'tests'], 'Finance · Test app authentication'),
+    ('Finance', ['auth', 'test'], 'Finance · Test app authentication'),
+    ('Big Dino', ['local', 'ptbr', 'source', 'truck'], 'Big Dino · Check local Portuguese Truck source'),
+    ('Big Dino', ['audit', 'schedule', 'truck'], 'Big Dino · Audit Truck schedule'),
+    ('Big Dino', ['schedule', 'thumbnail', 'truck'], 'Big Dino · Review Truck thumbnail and schedule'),
+    ('Big Dino', ['private', 'truck', 'upload'], 'Big Dino · Verify private Truck upload'),
+    ('Big Dino', ['schedule', 'truck'], 'Big Dino · Review Truck scheduling'),
+    ('Big Dino', ['bdt', 'scene'], 'Big Dino · Review Truck race scenes'),
+    ('Big Dino', ['bdf', 'scene'], 'Big Dino · Review Friends episode scenes'),
+    ('Big Dino', ['bdt', 'story'], 'Big Dino · Improve Truck race story'),
+    ('Big Dino', ['bdf', 'story'], 'Big Dino · Improve Friends episode story'),
+    ('Big Dino', ['ptbr'], 'Big Dino · Check Portuguese reuse'),
+    ('LinkedIn', ['deploy', 'nova'], 'LinkedIn · Deploy publication workflow'),
+    ('LinkedIn', ['nova', 'repair'], 'LinkedIn · Repair publication workflow'),
+    ('LinkedIn', ['publish'], 'LinkedIn · Publish daily update'),
+    ('LinkedIn', ['editor'], 'LinkedIn · Repair post editor'),
+    ('Big Dino', ['contract', 'local', 'ptbr', 'source', 'truck'], 'Big Dino · Validate Portuguese Truck source contract'),
+    ('Big Dino', ['cover', 'truck', 'verified'], 'Big Dino · Verify Truck cover'),
+    ('Big Dino', ['cover', 'truck'], 'Big Dino · Review Truck cover'),
+    ('Finance', ['build', 'isolated'], 'Finance · Build isolated app'),
+    ('Finance', ['integrate', 'ledger'], 'Finance · Integrate finance ledger'),
+    ('Finance', ['smoke'], 'Finance · Run app smoke checks'),
+    ('Finance', ['fixture'], 'Finance · Validate app fixtures'),
+    ('Finance', ['auth', 'finish'], 'Finance · Complete app authentication'),
+]
+# Explicit role aliases require known task words, never the bot name alone.
+ADHOC_ROLE_TITLES = [
+    (['rod', 'sync', 'theme'], 'Big Dino · Sync theme changes'),
+    (['deploy', 'theme'], 'Deploy theme update'),
+    (['nova', 'briefing'], 'Fleet · Prepare briefing'),
+    (['nova', 'deploy'], 'Nova · Deploy bot update'),
+    (['nova', 'schema'], 'Nova · Work on bot schema'),
+    (['nova', 'backup', 'split'], 'Backup · Repair backup splitting'),
+    (['nova', 'backup', 'config'], 'Backup · Back up bot configuration'),
+    (['nova', 'backup', 'local'], 'Backup · Verify local backups'),
+    (['nova', 'backup'], 'Backup · Work on bot backups'),
+    (['nova', 'config', 'review'], 'Configuration · Review bot configuration'),
+    (['nova', 'config', 'update'], 'Configuration · Update bot configuration'),
+    (['nova', 'health', 'report'], 'Fleet · Review health report'),
+    (['nova', 'daily', 'report'], 'Fleet · Prepare daily report'),
+    (['jarvis', 'receipt', 'preview'], 'Finance · Review receipt preview'),
+    (['rod', 'theme', 'selection'], 'Big Dino · Improve theme selection'),
+    (['rod', 'theme', 'selector'], 'Big Dino · Improve theme selection'),
+    (['rod', 'theme', 'research'], 'Big Dino · Research episode themes'),
+    (['public', 'registration', 'rod', 'source'], 'Big Dino · Register public master source'),
+    (['deploy', 'selector', 'theme'], 'Deploy theme selector update'),
 ]
 # The cron anti-join needs a task_runs index. Hosts do not agree on the
 # name: the current runtime_run index also covers the runtime predicate,
@@ -974,8 +1025,13 @@ def adhoc_label(key):
     padded="-"+slug+"-"
     category=next((v for k,v in sorted(ADHOC_CATEGORIES.items(),key=lambda x:-len(x[0])) if "-"+k+"-" in padded),None)
     action=next((v for k,v in sorted(ADHOC_ACTIONS.items(),key=lambda x:-len(x[0])) if "-"+k+"-" in padded),None)
-    for family,required,title in ADHOC_DESCRIPTIVE_TITLES:
+    for family,required,title in sorted(ADHOC_DESCRIPTIVE_TITLES,key=lambda rule:-len(rule[1])):
         if category==family and set(required)<=set(words): return title
+    # A known role plus a substantive fixed topic can classify otherwise
+    # ambiguous keys; explicit unrelated domains must not be overwritten.
+    if category is None:
+        for required,title in sorted(ADHOC_ROLE_TITLES,key=lambda rule:-len(rule[0])):
+            if set(required)<=set(words): return title
     if category and action: return category+" · "+action
     return category or "Orion ad hoc task"
 

@@ -23,7 +23,7 @@ describe("ad hoc receipt collection",()=>{
   });
   it("accepts every fixed descriptive Python title and no arbitrary description",()=>{
     const script=fileURLToPath(new URL("../python/adhoc_runs_readonly.py",import.meta.url));
-    const titles=JSON.parse(execFileSync("python3",["-c","import runpy,json,sys; print(json.dumps(sorted(set(r[2] for r in runpy.run_path(sys.argv[1])['ADHOC_DESCRIPTIVE_TITLES']))))",script],{encoding:"utf8"})) as string[];
+    const titles=JSON.parse(execFileSync("python3",["-c","import runpy,json,sys; d=runpy.run_path(sys.argv[1]); print(json.dumps(sorted(set(r[2] for r in d['ADHOC_DESCRIPTIVE_TITLES']) | set(r[1] for r in d['ADHOC_ROLE_TITLES']))))",script],{encoding:"utf8"})) as string[];
     expect(titles.length).toBeGreaterThan(40);
     for(const title of titles) {
       expect(normaliseAdhocRuns({...report,runs:[{...report.runs[0],label:title}]})?.runs[0]?.label).toBe(title);

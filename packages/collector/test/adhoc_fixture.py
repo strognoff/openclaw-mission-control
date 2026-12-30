@@ -112,12 +112,51 @@ for slug,title in [
  ("mc-adhoc-legacy-index","Mission Control · Fix legacy audit index"),
  ("linkedin-publisher-fallback","LinkedIn · Improve publisher fallback"),
  ("df-trend-selector","Dark Brief · Improve trending topic selection"),
+ ("nova-backup-split","Backup · Repair backup splitting"),
+ ("nova-config-review","Configuration · Review bot configuration"),
+ ("nova-health-report","Fleet · Review health report"),
+ ("nova-linkedin-editor","LinkedIn · Repair post editor"),
+ ("rod-theme-selection","Big Dino · Improve theme selection"),
+ ("bdt-scene-review","Big Dino · Review Truck race scenes"),
+ ("bdf-story","Big Dino · Improve Friends episode story"),
+ ("jarvis-receipt-preview","Finance · Review receipt preview"),
+ ("finance-receipt-preview","Finance · Review receipt preview"),
+ ("rod-sync-theme","Big Dino · Sync theme changes"),
+ ("deploy-theme","Deploy theme update"),
+ ("local-ptbr-source-truck","Big Dino · Check local Portuguese Truck source"),
+ ("audit-schedule-truck","Big Dino · Audit Truck schedule"),
+ ("first-schedule-truck","Big Dino · Review Truck scheduling"),
+ ("exact-schedule-thumbnail-truck","Big Dino · Review Truck thumbnail and schedule"),
+ ("exact-private-truck-upload","Big Dino · Verify private Truck upload"),
+ ("briefing-nova","Fleet · Prepare briefing"),
+ ("deploy-linkedin-nova","LinkedIn · Deploy publication workflow"),
+ ("linkedin-nova-repair","LinkedIn · Repair publication workflow"),
+ ("deploy-nova","Nova · Deploy bot update"),
+ ("linkedin-publish","LinkedIn · Publish daily update"),
+ ("nova-schema","Nova · Work on bot schema"),
+ ("finance-secure-staging","Finance · Prepare secure staging"),
+ ("evidence-finance-import-private","Finance · Import evidence"),
+ ("finance-ledger","Finance · Work on finance ledger"),
+ ("auth-finance-tests","Finance · Test app authentication"),
+ ("public-registration-rod-source","Big Dino · Register public master source"),
+ ("deploy-selector-theme","Deploy theme selector update"),
+ ("contract-local-ptbr-source-truck","Big Dino · Validate Portuguese Truck source contract"),
+ ("cover-truck","Big Dino · Review Truck cover"),
+ ("cover-truck-verified","Big Dino · Verify Truck cover"),
+ ("build-finance-isolated","Finance · Build isolated app"),
+ ("finance-integrate-ledger","Finance · Integrate finance ledger"),
+ ("finance-smoke","Finance · Run app smoke checks"),
+ ("finance-fixture","Finance · Validate app fixtures"),
+ ("auth-finance-finish","Finance · Complete app authentication"),
 ]:
- assert a.adhoc_label("agent:main:explicit:orion-"+slug+"-20261230")==title
+ assert a.adhoc_label("agent:main:explicit:orion-"+slug+"-20261230")==title,(slug,a.adhoc_label("agent:main:explicit:orion-"+slug+"-20261230"),title)
 assert a.adhoc_label("agent:main:explicit:orion-finance-import-subscription-evidence-alice@example.com")=="Orion ad hoc task"
 assert a.adhoc_label("agent:main:explicit:orion-finance-import-subscription-evidence-123456")=="Orion ad hoc task"
 assert a.adhoc_label("agent:main:explicit:orion-mc-one-board-supersecret")=="Orion ad hoc task"
 assert a.adhoc_label("agent:main:explicit:orion-finance-import-subscription-evidence-credential")=="Orion ad hoc task"
 assert a.adhoc_label("agent:main:explicit:orion-mc-kanban-adhoc-unknownmodifier")=="Mission Control · Integrate ad hoc cards"
 assert a.adhoc_label("agent:main:explicit:orion-unrelated-opaque-task")=="Orion ad hoc task"
+for role in ("nova","rod","jarvis"):
+ assert a.adhoc_label("agent:main:explicit:orion-"+role+"-unknown-task")=="Orion ad hoc task"
+assert a.adhoc_label("agent:main:explicit:orion-nova-backup-password")=="Orion ad hoc task"
 print("PASS ad hoc SQLite fixtures: provenance, cron exclusion, no raw labels, timeout/stale, missing store, unchanged DB, legacy run_id index, preferred index choice")
