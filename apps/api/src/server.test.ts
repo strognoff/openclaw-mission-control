@@ -806,13 +806,14 @@ describe("snapshot ingest (pull collector)", () => {
         source:"agent-run-receipts",readAtMs:t,windowHours:24,truncated:false,runs:[
           {id:"abcde01234567890",label:"private-token-example",outcome:"timed_out",state:"completed",
            startedAtMs:t-2000,endedAtMs:t-1000,prompt:"secret fixture",sessionKey:"secret fixture"},
+          {id:"deadbeef12345678",label:"Finance · Import subscription evidence",outcome:"succeeded",state:"completed",startedAtMs:t-3000,endedAtMs:t-2000},
         ]}}]},
     });
     expect(send.statusCode).toBe(202);
     const read=await app.app.inject({method:"GET",url:"/v1/agents/quinn-local/snapshots",headers:{authorization:`Bearer ${ADMIN_KEY}`}});
     expect(read.statusCode).toBe(200);
     const stored=read.json().snapshots.find((s:any)=>s.collectedAt===stamp);
-    expect(stored.adhocRuns.runs).toEqual([{id:"abcde01234567890",label:"Orion ad hoc task",outcome:"timed_out",state:"blocked",startedAtMs:t-2000,endedAtMs:t-1000}]);
+    expect(stored.adhocRuns.runs).toEqual([{id:"abcde01234567890",label:"Orion ad hoc task",outcome:"timed_out",state:"blocked",startedAtMs:t-2000,endedAtMs:t-1000},{id:"deadbeef12345678",label:"Finance · Import subscription evidence",outcome:"succeeded",state:"completed",startedAtMs:t-3000,endedAtMs:t-2000}]);
     expect(JSON.stringify(stored.adhocRuns)).not.toContain("secret");
   });
 

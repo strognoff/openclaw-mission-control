@@ -367,9 +367,14 @@ that do not support it. Escape/Exit restores focus and normal layout; the same
 live stream and board are reused.
 
 **Ad hoc activity** shows bounded, recent explicit Orion-task run receipts
-from each host's local runtime audit database, separate from the cron board.
+from each host's local runtime audit database in the same Running, Completed,
+Blocked, and Stale / Unknown lanes as cron jobs, with highlighted Ad hoc
+cards and separate receipt counts. Scheduled remains next-per-bot only;
+its count and the unique cron count exclude ad hoc receipts. The most recent
+10 receipts per bot are bounded (active first); no extra board or poll.
 The collector reads only structured timing/status metadata in the same
-collection and SSH call. Task labels are selected from a fixed safe vocabulary;
+collection and SSH call. Task titles are selected from fixed safe task-specific rules (known domain
+and topic words); unknown modifiers are never echoed;
 no raw identifiers, prompts or log bodies are included. A run marked finished
 successfully is a runtime outcome, not proof that its deliverable was verified.
 Stale/unconfirmed receipts are explicit. Direct chat work is not inferred

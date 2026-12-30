@@ -38,7 +38,8 @@ import {
 } from "@/components/icons";
 import { agentAccent, agentInitial } from "@/lib/agent-colors";
 import { londonLabelWithAbbreviation } from "@/lib/london-time";
-import { AdhocActivity } from "./AdhocActivity";
+import { AdhocCardView } from "./AdhocCardView";
+import { deriveAdhocActivity, adhocForLane, mergeLaneActivity } from "@/lib/adhoc-activity";
 import {
   deriveKanbanBoard,
   isNeutralStatus,
@@ -71,6 +72,9 @@ export function LiveKanbanBoard() {
     [snapshots, now, agents],
   );
 
+  const adhoc=useMemo(()=>deriveAdhocActivity(snapshots,now),[snapshots,now]);
+  const missingAdhoc=agents.filter(a=>!adhoc.available.includes(a.id));
+  const staleAdhoc=agents.filter(a=>adhoc.staleAgents.includes(a.id));
   const totalCards = board.uniqueJobCount;
   const missingNext = board.agents.filter(agent => !board.nextPerAgent.some(next => next.agentId === agent.agentId));
   const noObservation = board.agents.filter((a) => a.noObservation);
@@ -133,6 +137,7 @@ export function LiveKanbanBoard() {
       <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-ink-400" data-testid="kanban-job-summary">
         <span data-testid="kanban-unique-job-count">{board.uniqueJobCount} unique jobs observed</span>
         <span data-testid="kanban-upcoming-count">{board.lanes.find(lane => lane.id === "scheduled")?.totalCount ?? 0} next scheduled jobs shown (one per bot)</span>
+        <span data-testid="kanban-adhoc-count" className="text-indigo-200">{adhoc.cards.length} ad hoc run receipts shown · last 24h</span>
         {board.noFutureRunJobs.length > 0 && <span>{board.noFutureRunJobs.length} enabled jobs without a verified next run</span>}
       </div>
       <section aria-label="Next run per bot" data-testid="kanban-next-per-agent" className="mb-3">
@@ -151,6 +156,13 @@ export function LiveKanbanBoard() {
           </div>)}
         </div>
       </section>
+
+      <p data-testid="kanban-adhoc-note" className="mb-2 text-[11px] text-ink-500">
+        <span className="text-indigo-200">Ad hoc</span> = native Orion run receipts, not scheduled jobs. Runtime success is not proof of a verified deliverable.
+        {missingAdhoc.length>0 && <> {missingAdhoc.map(a=>a.name).join(", ")}: ad hoc observation unavailable.</>}
+        {staleAdhoc.length>0 && <> {staleAdhoc.map(a=>a.name).join(", ")}: stale ad hoc observation.</>}
+        {adhoc.truncated && <> Recent ad hoc receipts capped for display (10 per bot).</>}
+      </p>
 
       {/* The board itself. Scrollable sideways, and keyboard scrollable.
 
@@ -173,6 +185,8 @@ export function LiveKanbanBoard() {
           const shown = laneCards(board, lane.id, expanded);
           // The lane's real size, never the number of cards that happen to
           // be rendered — the count must not quietly disagree with the fleet.
+          const laneAdhoc=adhocForLane(adhoc.cards,lane.id);
+          const mixed=mergeLaneActivity(shown,laneAdhoc,lane.id);
           const total = lane.totalCount;
           const truncated = shown.length < total;
           return (
@@ -190,25 +204,30 @@ export function LiveKanbanBoard() {
                     {lane.label}
                   </h4>
                 </div>
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
                 <span
+                  title="Scheduled-job observations"
                   className={`mc-pill px-2 text-[10px] ${tone.bg} ${tone.text} ${tone.ring}`}
                   data-testid="kanban-lane-count"
                 >
                   {total}
                 </span>
+                {lane.id!=="scheduled" && <span data-testid="kanban-lane-adhoc-count" title="Ad hoc run receipts shown"
+                  className="mc-pill whitespace-nowrap bg-indigo-500/10 px-1.5 text-[10px] text-indigo-200 ring-indigo-500/30">+{laneAdhoc.length} ad hoc</span>}
+                </div>
               </header>
               <p className="px-3 pt-2 text-[10px] leading-tight text-ink-600">
                 {lane.hint}
               </p>
               <ul className="mc-scroll flex max-h-[26rem] flex-1 flex-col gap-2 overflow-y-auto p-2">
-                {shown.length === 0 ? (
+                {mixed.length === 0 ? (
                   <li className="px-1 py-6 text-center text-[11px] text-ink-600">
                     No jobs here
                   </li>
                 ) : (
-                  shown.map((card) => (
-                    <KanbanCardView key={card.runId} card={card} now={now} />
-                  ))
+                  mixed.map(entry=>entry.kind==="adhoc"
+                    ? <AdhocCardView key={`adhoc:${entry.card.key}`} card={entry.card}/>
+                    : <KanbanCardView key={`cron:${entry.card.runId}`} card={entry.card} now={now}/>)
                 )}
               </ul>
               {truncated ? (
@@ -237,7 +256,6 @@ export function LiveKanbanBoard() {
         })}
       </div>
 
-      <AdhocActivity />
 
       {/* Recent, bounded history of observed transitions. */}
       {board.transitions.length > 0 ? (
@@ -315,7 +333,7 @@ export function LiveKanbanBoard() {
         </p>
       ) : null}
 
-      {totalCards === 0 && noObservation.length === 0 ? (
+      {totalCards === 0 && adhoc.cards.length === 0 && noObservation.length === 0 ? (
         <p className="mt-3 text-xs text-ink-500" data-testid="kanban-empty">
           No job observations yet — the collector has not recorded a job list.
         </p>

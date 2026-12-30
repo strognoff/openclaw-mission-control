@@ -506,16 +506,16 @@ export function buildFixtureData(nowMs = Date.now()) {
   // Synthetic explicit Orion receipt observations, independent of cron jobs.
   for (const [agentId,id,outcome,label] of [
     ["alpha","aaaabbbbccccdddd","started","Mission Control · review"],
+    ["alpha","bbbbaaaaddddcccc","succeeded","Mission Control · Fix Jarvis ad hoc compatibility"],
     ["bravo","1111222233334444","timed_out","LinkedIn · delivery"],
     ["charlie","eeeeffffaaaabbbb","succeeded","Finance · audit"],
   ]) {
     const latest=snapshots.filter(x=>x.agentId===agentId).sort((a,b)=>b.collectedAt.localeCompare(a.collectedAt))[0];
     if (!latest) continue;
     const readAtMs=Date.parse(latest.collectedAt);
-    latest.adhocRuns={source:"agent-run-receipts",readAtMs,windowHours:24,truncated:false,runs:[
-      {id,label,outcome,state:outcome==="started"?"running":outcome==="succeeded"?"completed":"blocked",
-       startedAtMs:readAtMs-1000,endedAtMs:outcome==="started"?null:readAtMs-500},
-    ]};
+    latest.adhocRuns??={source:"agent-run-receipts",readAtMs,windowHours:24,truncated:false,runs:[]};
+    latest.adhocRuns.runs.push({id,label,outcome,state:outcome==="started"?"running":outcome==="succeeded"?"completed":"blocked",
+       startedAtMs:readAtMs-1000,endedAtMs:outcome==="started"?null:readAtMs-500});
   }
   return { agents, snapshots, events, runs };
 }

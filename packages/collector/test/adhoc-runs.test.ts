@@ -21,6 +21,15 @@ describe("ad hoc receipt collection",()=>{
     const result=execFileSync("python3",[fileURLToPath(new URL("./adhoc_fixture.py",import.meta.url))],{encoding:"utf8",timeout:10000,env:{...process.env,PYTHONDONTWRITEBYTECODE:"1"}});
     expect(result).toContain("PASS ad hoc SQLite fixtures");
   });
+  it("accepts every fixed descriptive Python title and no arbitrary description",()=>{
+    const script=fileURLToPath(new URL("../python/adhoc_runs_readonly.py",import.meta.url));
+    const titles=JSON.parse(execFileSync("python3",["-c","import runpy,json,sys; print(json.dumps(sorted(set(r[2] for r in runpy.run_path(sys.argv[1])['ADHOC_DESCRIPTIVE_TITLES']))))",script],{encoding:"utf8"})) as string[];
+    expect(titles.length).toBeGreaterThan(40);
+    for(const title of titles) {
+      expect(normaliseAdhocRuns({...report,runs:[{...report.runs[0],label:title}]})?.runs[0]?.label).toBe(title);
+    }
+    expect(normaliseAdhocRuns({...report,runs:[{...report.runs[0],label:"Finance · Import subscription evidence private-token"}]})?.runs[0]?.label).toBe("Orion ad hoc task");
+  });
   it("projects only fixed labels and recomputes states from native receipts",()=>{
     const value=normaliseAdhocRuns(report)!;
     expect(value.runs[0]).toMatchObject({label:"Finance · review",state:"completed",outcome:"succeeded"});
