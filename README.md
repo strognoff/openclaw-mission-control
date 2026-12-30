@@ -312,7 +312,7 @@ The live activity section has two readings of the same stored data:
 - **Timeline** — what changed, as a stream of observed differences (the
   original view, unchanged).
 - **Kanban** — what every bot's work is doing right now, as one card per
-  job on status swimlanes: Queued, Running, Completed, Blocked and
+  job on status swimlanes: Scheduled, Running, Completed, Blocked and
   Stale / Unknown.
 
 Both views read the same snapshot rows the dashboard already holds, through

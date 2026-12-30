@@ -169,16 +169,30 @@ test.describe("live kanban board", () => {
     // Scheduled — neither may be shown as Completed or Blocked.
     const scheduled = lane(page, "scheduled").getByTestId("kanban-card");
     await expect(scheduled).toHaveCount(2);
-    await expect(scheduled).toContainText("Fixture Alpha Waiting Job");
-    await expect(scheduled).toContainText("Fixture Alpha Skipped Job");
-    await expect(scheduled).not.toContainText("Fixture Bravo Job");
+
+    const waiting = scheduled.filter({ hasText: "Fixture Alpha Waiting Job" });
+    await expect(waiting).toHaveCount(1);
+    await expect(waiting).toHaveAttribute("data-status", "scheduled");
+
+    const skipped = scheduled.filter({ hasText: "Fixture Alpha Skipped Job" });
+    await expect(skipped).toHaveCount(1);
+    await expect(skipped).toHaveAttribute("data-status", "scheduled");
+
+    // Neither of them may be shown as a success or a failure.
+    await expect(scheduled.filter({ hasText: "Fixture Bravo Job" })).toHaveCount(
+      0,
+    );
   });
 
   test("says when a job is waiting for a known next run", async ({ page }) => {
     const scheduled = lane(page, "scheduled").getByTestId("kanban-card");
-    await expect(scheduled.first()).toContainText(/next run/i);
+    const waiting = scheduled.filter({ hasText: "Fixture Alpha Waiting Job" });
+    await expect(waiting).toContainText(/next run/i);
+
     // A skipped run is reported as skipped, not as a success.
-    await expect(scheduled).toContainText(/last run skipped/i);
+    const skipped = scheduled.filter({ hasText: "Fixture Alpha Skipped Job" });
+    await expect(skipped).toContainText(/next run/i);
+    await expect(skipped).toContainText(/last run skipped/i);
   });
 
   test("shows a stale host's job as explicitly unknown, not as idle", async ({
