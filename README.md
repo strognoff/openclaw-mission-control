@@ -340,9 +340,21 @@ appears. The completion time on a card is the collector's own recorded
 completion for that run, and is left empty when it cannot be attributed;
 the snapshot time is never substituted for it.
 
+**The lane count is the truth.** A lane's count is the number of jobs it
+really holds, never the number of cards that happened to be rendered. The
+board renders up to 100 cards per lane; a lane holding more says so
+explicitly ("showing 100 of 143") instead of quietly dropping the rest, and
+offers a **show all** button that reveals the remainder. The expansion is
+client-only — it re-uses the cards the board already holds in memory, so it
+costs no request, no poll and no API call. Even expanded, a lane stays
+bounded, and a lane that exceeds that bound keeps the same "showing N of M"
+note, so the number on the board is never a claim the board cannot back.
+Each lane scrolls inside its own bounded height rather than stretching the
+page.
+
 Full details — the status mapping and the native status vocabulary, the
-run identities, the observed-only transition rules, the duplicate handling
-and the keyboard and mobile behaviour — are in
+lane capacity rules, the run identities, the observed-only transition rules,
+the duplicate handling and the keyboard and mobile behaviour — are in
 [`docs/live-kanban.md`](docs/live-kanban.md).
 
 ---
@@ -566,6 +578,7 @@ npx tsc --noEmit -p packages/collector/tsconfig.json   # type-check one workspac
 | API routes | `apps/api/src/server.test.ts` |
 | Dashboard formatting and live-state derivation | `apps/dashboard/tests/*.test.ts` |
 | Kanban board (status mapping and the evidence rules behind it, run identity, observed-only transitions) | `apps/dashboard/tests/kanban.test.ts` |
+| Kanban lane capacity (true lane count, the render cap, client-only expansion) | `apps/dashboard/tests/kanban-board-volume.spec.ts` |
 | Dashboard rendering (Playwright) | `apps/dashboard/tests/*.spec.ts` |
 
 CI (`.github/workflows/ci.yml`) runs on every push and pull request to
