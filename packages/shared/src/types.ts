@@ -18,7 +18,9 @@ import type { SnapshotUpdatedMessage } from "./snapshot.js";
 
 /**
  * The narrow set of event types Mission Control records.
- * See README "Event-type mapping" for the OpenClaw hook each one comes from.
+ * These are the legacy V1 spec events; V2 records snapshots, not events.
+ * See packages/plugin/docs/hook-mapping.md for the OpenClaw hook each one
+ * came from.
  */
 export const EVENT_TYPES = [
   "agent_online",

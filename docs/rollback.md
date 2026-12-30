@@ -1,4 +1,15 @@
-# Rollback — Mission Control deployment
+# Rollback — Mission Control deployment (LEGACY V1 — PUSH ARCHITECTURE)
+
+> **This procedure describes the legacy V1 deployment** — the OpenClaw
+> plugin pushing events to a public `/v1/agents` API. That architecture is
+> deprecated and is not the one running today.
+>
+> The current rollback procedure — for the V2 pull collector, the private
+> snapshot API and the owner-authenticated dashboard — is in the
+> [repository README](../README.md#rollback). The deployment boundaries
+> it depends on are in [`ops/v2/README.md`](../ops/v2/README.md).
+>
+> What follows is kept **for historical reference only**.
 
 Every step below is independent and reversible on its own. Roll back in
 reverse order of deployment. Nothing here requires a rebuild.

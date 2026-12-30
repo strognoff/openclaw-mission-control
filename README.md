@@ -1,237 +1,311 @@
 # OpenClaw Mission Control
 
-Live operations dashboard for OpenClaw bots. A single shared screen that shows
-what every agent in your fleet is doing, in real time — what task, what tool,
-how long it's been running, and a chronological activity stream that updates
-without a manual refresh. Built for privacy (prompts, responses, cookies,
-env vars, headers are stripped before they leave the agent), resilience (a
-down or slow API never disturbs OpenClaw), and the boring reliability of
-SQLite + a Node process you can put behind your existing nginx.
+Live operations dashboard for OpenClaw agents. One screen that shows what
+every agent in the fleet is doing — live status, scheduled jobs, gateway
+health, host resources, and token/cost usage — refreshed from periodic
+read-only snapshots.
 
-## At a glance
+**Mission Control V2 is a passive observer.** One collector, hosted on the
+gateway host, pulls a bounded snapshot from each agent host over a pinned,
+read-only SSH transport and posts it to a private API. It never runs an
+agent or a model, never writes to a monitored host, and never changes an
+agent's OpenClaw configuration, jobs, prompts or sessions.
+
+> **V2 is the current architecture.** The earlier V1 design — an OpenClaw
+> native plugin installed on every agent, pushing events to a public API —
+> is **deprecated and is not installed on any agent host**. Do not install
+> the plugin to get a dashboard. See [Legacy V1](#legacy-v1-deprecated-not-installed).
+
+---
+
+## Contents
+
+- [How it works](#how-it-works)
+- [The collector](#the-collector)
+- [Read-only evidence: what may leave a host](#read-only-evidence-what-may-leave-a-host)
+- [The allowlist](#the-allowlist)
+- [The snapshot API](#the-snapshot-api)
+- [Cadence, staleness and retention](#cadence-staleness-and-retention)
+- [The dashboard](#the-dashboard)
+- [Token and cost](#token-and-cost)
+- [Authentication and restricted access](#authentication-and-restricted-access)
+- [Production: build, deploy, service boundaries](#production-build-deploy-service-boundaries)
+- [Rollback](#rollback)
+- [Tests](#tests)
+- [Repository layout](#repository-layout)
+- [Legacy V1 (deprecated, not installed)](#legacy-v1-deprecated-not-installed)
+- [Not yet implemented](#not-yet-implemented)
+
+---
+
+## How it works
 
 ```
-   ┌────────────────────────────────────────────────────────────────────────┐
-   │                       OpenClaw Gateway (host)                          │
-   │                                                                        │
-   │    ┌───────────────────────────────────────────────────────┐           │
-   │    │       packages/plugin   (@openclaw-mc/plugin)         │           │
-   │    │   sanitises hook events, queues, retries, heartbeats  │           │
-   │    └──────────┬────────────────────────────────────────────┘           │
-   │               │ HTTPS POST /v1/agents/events                           │
-   │               ▼                                                        │
-   │   ┌────────────────────────────────────────┐                           │
-   │   │          apps/api  (Fastify)            │      ┌───────────────┐    │
-   │   │  bcrypt auth · SSE broker · reaper ·    │◀────▶│ SQLite (file) │    │
-   │   │            in-process retention         │      └───────────────┘    │
-   │   └─────────┬──────────────────────────────┘                           │
-   │             │ https://api.menuboard.online/v1/agents                   │
-   │             │                                                            │
-   │             ▼                                                            │
-   │   ┌────────────────────────────────────────┐                           │
-   │   │     apps/dashboard  (Next.js 14)        │  ← browser  ←  operator  │
-   │   │  https://menuboard.online/agents/        │                           │
-   │   └─────────────────────────────────────────┘                           │
-   └────────────────────────────────────────────────────────────────────────┘
+   ┌──────────────────────────────────────────────────────────────────────────┐
+   │                    Gateway host (the collector's host)                   │
+   │                                                                          │
+   │   ┌────────────────────────────────────────────────────────┐              │
+   │   │  menuboard-mc-v2-collector.service  (DynamicUser)     │              │
+   │   │  bounded poll, ~1/minute/host, no agent, no model call  │              │
+   │   └───────────┬────────────────────────────────────────────┘              │
+   │               │ pinned SSH (fixed `python3 -` on stdin,                    │
+   │               │ literal tailnet address, pinned host key)                 │
+   │               ├──────────────┬──────────────┬──────────────┐               │
+   │               ▼              ▼              ▼              ▼               │
+   │          agent host     agent host     agent host     agent host           │
+   │          (read-only)    (read-only)    (read-only)    (read-only)          │
+   │                                                                          │
+   │   ┌────────────────────────────────────────────────────────┐              │
+   │   │  menuboard-mc-v2-api.service  →  127.0.0.1:8794         │              │
+   │   │  Fastify + Prisma + SQLite, snapshot store, SSE broker  │              │
+   │   └───────────┬────────────────────────────────────────────┘              │
+   │               │ loopback only                                            │
+   │   ┌───────────▼────────────────────────────────────────────┐              │
+   │   │  menuboard-mc-v2-web.service  →  127.0.0.1:8791         │              │
+   │   │  Next.js dashboard, owner-authenticated                  │              │
+   │   └───────────┬────────────────────────────────────────────┘              │
+   └───────────────┼──────────────────────────────────────────────────────────┘
+                   │ nginx: only the /agents prefix is routed here
+                   ▼
+            owner browser
 ```
 
-## Quickstart (local dev)
+Three services, three loopback ports, one direction of data flow:
 
-Requires Node 20+ (we develop on Node 24.20) and npm 10+.
+| Unit | Role | Bound to |
+|---|---|---|
+| `menuboard-mc-v2-collector.service` | Pulls snapshots from the agent hosts and pushes them to the API | health endpoint on `127.0.0.1:8793` |
+| `menuboard-mc-v2-api.service` | Stores snapshots and serves the read API + SSE | `127.0.0.1:8794` |
+| `menuboard-mc-v2-web.service` | Serves the owner-authenticated dashboard | `127.0.0.1:8791` |
 
-```bash
-# 1. Install everything.
-npm install
+Nothing but the dashboard is reachable from outside the host. The API and
+the collector's health endpoint are loopback-only by construction (see
+[Authentication and restricted access](#authentication-and-restricted-access)).
 
-# 2. Generate the API admin key.
-node -e "console.log('MC_ADMIN_KEY=' + require('crypto').randomBytes(32).toString('hex'))" \
-  >> apps/api/.env
-node -e "console.log('MC_ADMIN_KEY=' + require('crypto').randomBytes(32).toString('hex'))" \
-  >> apps/dashboard/.env
+---
 
-# 3. Boot the API.
-cd apps/api
-cp .env.example .env   # if you haven't already
-npx prisma generate
-npx tsx prisma/seed.ts  # creates dev.db
-npm run dev             # http://127.0.0.1:8787
+## The collector
 
-# 4. Boot the dashboard in a second terminal.
-cd apps/dashboard
-npm run dev             # http://127.0.0.1:3000/agents
-```
+The collector is the only component that talks to an agent host. It is
+hosted once, on the gateway host, and it polls a fixed set of four agent
+ids — `quinn`, `jarvis`, `nova`, `rod` — over SSH.
 
-Mint a key from the dashboard's `/agents/keys` page, drop it into your
-plugin config, restart OpenClaw, and the bot appears.
+Design rules, all enforced in code rather than by convention
+([`packages/collector/src/sources/ssh-source.ts`](packages/collector/src/sources/ssh-source.ts)):
 
-## Production deployment checklist
+- **The remote command is fixed.** The collector pipes one bundled Python
+  program to `python3 -` on the remote host's stdin. It takes no argument,
+  so there is no channel through which a UI, a config field or a remote
+  peer could inject a command, a path or a parameter.
+- **Only literal tailnet addresses are accepted.** The target must be a
+  literal IPv4 address inside the Tailscale CGNAT range. A hostname is
+  refused even when it looks like a tailnet name — a name can be
+  re-pointed, so it cannot be pinned. An address outside the range is
+  refused outright: the pull never leaves the tailnet.
+- **The host key is pinned twice.** OpenSSH is told to use a root-owned
+  `known_hosts` file with `StrictHostKeyChecking=yes`, and the collector
+  independently verifies that entry's SHA256 fingerprint against the
+  fingerprint recorded in the config. A mismatch stops the pull *before*
+  the connection is made. There is no keyscan trust-on-first-use.
+- **Credentials are referenced by id only.** The secret value is read by
+  the SSH askpass helper from systemd's credential directory, so it never
+  enters the collector's argv, environment, log or the repository. The
+  collector never opens the credential directory itself — it passes the id
+  and the directory path, nothing else.
+- **ssh's stderr is drained and discarded.** It is never captured, logged
+  or forwarded into a snapshot, because a raw ssh message can carry a host
+  name, a path or a prompt and there is no safe way to redact one here.
+- **One attempt per poll**, bounded in time and in output size.
 
-This round ships CODE only. To go live on the VPS Jeff will need to
-approve the following sequence; nothing in this list touches the box
-until you say go.
+The collector runner lives in
+[`apps/collector/src/run.ts`](apps/collector/src/run.ts); the transport,
+sources and projection live in
+[`packages/collector/`](packages/collector/).
 
-1. **Provision a host.** `/opt/menuboard/mission-control` (matching the
-   path the systemd units expect).
-2. **Copy files.** `git clone … /opt/menuboard/mission-control` then
-   `npm install --omit=dev` in each workspace that needs runtime deps.
-3. **Generate an admin key.** `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
-   into `/etc/menuboard/mission-control.env`.
-4. **Build the API.** `cd apps/api && npx prisma generate && npx tsc -p tsconfig.json`.
-5. **Build the dashboard.** `cd apps/dashboard && npx next build` (the
-   standalone output lives at `.next/standalone/apps/dashboard/`).
-6. **Install systemd units.** `cp ops/systemd/*.service ops/systemd/*.timer
-   /etc/systemd/system/ && systemctl daemon-reload`.
-7. **Start the API.**
-   `systemctl enable --now menuboard-mission-control-api`.
-8. **Start the dashboard.**
-   `systemctl enable --now menuboard-mission-control-web`.
-9. **Wire nginx.** Add the snippets from `ops/nginx/menuboard-mission-control.conf`
-   to the existing `menuboard-marketing` and `menuboard-scraper` vhosts,
-   then `nginx -t && systemctl reload nginx`.
-10. **Verify.** `curl https://api.menuboard.online/v1/agents/health` (yes,
-    `/health`, not `/v1/agents/health` — see apps/api README). Open
-    `https://menuboard.online/agents/` and confirm the overview loads.
-11. **Mint a key for the existing bot** from the dashboard, drop it into
-    the bot's OpenClaw config (see "Adding a second OpenClaw" below),
-    restart the gateway, watch the bot appear.
+---
 
-## Adding a second OpenClaw bot
+## Read-only evidence: what may leave a host
 
-The plugin reads five env vars; everything else is the dashboard's problem.
+The remote program reads exactly three things, all read-only
+([`packages/collector/python/remote_snapshot_readonly.py`](packages/collector/python/remote_snapshot_readonly.py)):
 
-| Env var                          | Required | Example                                |
-|----------------------------------|----------|----------------------------------------|
-| `MISSION_CONTROL_URL`            | yes      | `https://api.menuboard.online/v1/agents` |
-| `MISSION_CONTROL_AGENT_ID`       | yes      | `youtube-bot`                          |
-| `MISSION_CONTROL_AGENT_NAME`     | yes      | `YouTube Bot`                          |
-| `MISSION_CONTROL_API_KEY`        | yes      | `mc_<…>` (issued from `/agents/keys`)   |
-| `MISSION_CONTROL_HEARTBEAT_MS`   | no       | `30000` (default)                      |
+1. **The OpenClaw cron job table** — through a read-only SQLite connection
+   (`mode=ro` plus `PRAGMA query_only=ON`), selecting allowlisted columns
+   only. The reader has no write path at all.
+2. **The host's own `/proc` counters** — load, memory and CPU — plus root
+   filesystem usage.
+3. **The local gateway's loopback readiness document** — on the fixed,
+   verified loopback port that every agent host already serves.
 
-To wire it into OpenClaw 2026.9.2:
+It reads **no configuration file**. The private OpenClaw host config —
+which holds the gateway auth token — is never opened, never parsed and
+never copied out of. Discovering that port would mean reading that config,
+so the port is a verified constant instead.
 
-1. Install the plugin: `openclaw plugins install clawhub:strognoff/openclaw-mission-control`
-   (or link a local checkout with `openclaw plugins install --link ./packages/plugin --force`).
-2. Mint a key from the dashboard (or via `POST /v1/agents/admin/keys`).
-3. Enable the plugin and add to `openclaw.json`:
-   ```json
-   {
-     "plugins": {
-       "entries": {
-         "openclaw-mission-control": {
-           "enabled": true,
-           "config": {
-             "url": "https://api.menuboard.online/v1/agents",
-             "agentId": "youtube-bot",
-             "agentName": "YouTube Bot",
-             "apiKey": "mc_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-           }
-         }
-       }
-     }
-   }
-   ```
-4. `openclaw gateway restart`.
-5. The bot appears on `https://menuboard.online/agents/` within a few seconds.
-6. If anything goes wrong, the plugin keeps running — it never throws into
-   OpenClaw. Check `openclaw logs | grep mc` for the `[mc]` log prefix.
+A field the readiness document does not carry is reported as **unknown**,
+never derived from a neighbouring field: a gateway that answers 200
+without a core-readiness flag has an unknown core, not a ready one.
 
-## Event-type mapping (spec → OpenClaw hook)
+The helper writes exactly one JSON envelope on stdout. It never writes a
+file, never opens a socket other than to loopback, never follows a
+redirect, and never forwards a job description, a job payload, a log line
+or a file path. A failure is reported as a short, path-free label; nothing
+is guessed and no value is carried over from an earlier run.
 
-| Spec event        | OpenClaw 2026.9.2 hook                | Code                                                                |
-|-------------------|---------------------------------------|---------------------------------------------------------------------|
-| `agent_online`    | `gateway_start` + `session_start`     | `packages/plugin/src/index.ts` (lines ~80-100) + `bridge.ts`        |
-| `agent_offline`   | `gateway_stop` + `session_end(shutdown)` | `packages/plugin/src/index.ts` (~85-100) + `bridge.ts`           |
-| `run_started`     | `before_agent_run`                    | `packages/plugin/src/index.ts` (~106) + `bridge.ts mapAgentRunStart` |
-| `run_completed`   | `agent_end` with `event.success=true`  | `packages/plugin/src/index.ts` (~111) + `bridge.ts mapAgentRunEnd`   |
-| `run_failed`      | `agent_end` with `event.success=false` | same                                                                |
-| `thinking`        | `model_call_started`                  | `packages/plugin/src/index.ts` (~121) + `bridge.ts mapModelCallStart` |
-| `tool_started`    | `before_tool_call`                    | `packages/plugin/src/index.ts` (~131) + `bridge.ts mapToolStart`    |
-| `tool_completed`  | `after_tool_call` (no `event.error`)  | `packages/plugin/src/index.ts` (~135) + `bridge.ts mapToolEnd`       |
-| `tool_failed`     | `after_tool_call` (has `event.error`) | same                                                                |
-| `heartbeat`       | in-process `setInterval`               | `packages/plugin/src/sender.ts tickHeartbeat`                       |
-| `status_changed`  | synthesised on session/agent boundary changes | `packages/plugin/src/bridge.ts mapSessionEnd`              |
-| `waiting`         | synthesised (idle gap > 60s)           | `packages/plugin/src/sender.ts` (deferred; v1 emits only via heartbeat) |
+The token/cost read rides on the same connection, in the same program
+([`packages/collector/python/usage_readonly.py`](packages/collector/python/usage_readonly.py)
+for a local host,
+[`remote_snapshot_readonly.py`](packages/collector/python/remote_snapshot_readonly.py)
+for a remote one). The two are kept byte-identical in their SQL by a test,
+so a host read over SSH reports exactly what a local read reports.
 
-Why no exact `run_started`/`run_completed`? OpenClaw 2026.9.2 doesn't
-expose those names. The closest equivalents (`before_agent_run`,
-`agent_end`) carry the same semantics. See
-[`packages/plugin/docs/hook-mapping.md`](packages/plugin/docs/hook-mapping.md)
-for the full reasoning and the rationale for skipping `llm_input` /
-`llm_output` (they contain prompts/responses — sanitising them would
-defeat their purpose).
+---
 
-## Sanitisation policy
+## The allowlist
 
-Before the plugin sends anything to the API, it walks every value
-through `sanitise()`. The rules, exhaustively tested in
-[`packages/shared/src/sanitise.test.ts`](packages/shared/src/sanitise.test.ts):
+Every value that leaves a source passes through one module
+([`packages/collector/src/allowlist.ts`](packages/collector/src/allowlist.ts)).
+It is a strict, fixed allowlist: **a field that is not named there is
+dropped, not forwarded.** This is the single place where "what may leave
+the host" is decided.
 
-- **Whitelisted string fields** (kept; truncated to 200 chars):
-  `activity`, `task`, `tool`, `runId`, `sessionId`, `type`, `status`,
-  `timestamp`, `agentId`, `agentName`, `host`, `hostname`, `platform`,
-  `openclawVersion`, `progressLabel`.
-- **Whitelisted numeric fields** (kept if finite): `progressCurrent`,
-  `progressTotal`, `progressPercent`.
-- **Keys matching sensitive patterns are nuked** (replaced with
-  `"[redacted]"`): `prompt`, `response`, `authorization`, `auth_token`,
-  `cookie`, `token`, `password`, `secret`, `key`, `api_key`, `output`,
-  `stdout`, `stderr`, `env`, `body`, `headers`, `request_headers`,
-  `response_headers`.
-- **String content matching token-shaped patterns** is redacted even when
-  the key is innocent: `sk-…`, `gh[pousr]_…`, `xox[abprs]-…`, JWTs,
-  PEM private keys, `Bearer …`, `Authorization: …`, `password: …`,
-  `cookie: …`.
-- **Cyclic objects** are handled without crashing.
-- **Bigint, symbol, function** values become `"[redacted]"`.
+- Strings pass through the shared sanitiser — token-shaped content
+  (`sk-…`, `ghp_…`, JWTs, PEM blocks, `Bearer …`, `password: …`,
+  `cookie: …`) is redacted — and are then truncated per field.
+- Numbers must be finite; anything else becomes `null`.
+- Timestamps must parse as a date; anything else becomes `null`.
+- Booleans are strict.
+- Arrays are bounded in length; the excess is dropped.
+- Unknown keys never appear in the output.
 
-The plugin never sends a prompt or response to the API — even if the
-OpenClaw hook context happens to carry one. We deliberately do NOT
-subscribe to `llm_input` / `llm_output` so those payloads never leave
-the host.
+| Bound | Value |
+|---|---|
+| `MAX_NAME` | 120 |
+| `MAX_LABEL` | 200 |
+| `MAX_ERROR` | 160 |
+| `MAX_JOBS` | 200 |
+| `MAX_LOGS` | 40 |
+| `MAX_ID` | 128 |
+| `MAX_USAGE_MODELS` | 20 |
 
-## Retention
+---
 
-- Default: events older than **30 days** are deleted; runs are kept
-  indefinitely.
-- Runs **inside** the API process as a `setInterval` (default 1h).
-- Guarded by a file lock at `/tmp/menuboard-agents-api.retention.lock` so
-  multiple API processes on the same box don't all hammer the DB.
-- Tunable: `MC_RETENTION_DAYS`, `MC_RETENTION_INTERVAL_MS`,
-  `MC_RETENTION_LOCKFILE`.
-- Alternative path: run a dedicated `systemd` timer once a night —
-  templates live in `ops/systemd/menuboard-mission-control-retention.{service,timer}`.
+## The snapshot API
 
-## Heartbeats
+`apps/api` is a Fastify service over Prisma/SQLite. It binds to
+`127.0.0.1:8794` and is not exposed publicly. The collector pushes
+snapshots to it; the dashboard reads from it through its own server-side
+proxy.
 
-- Plugin sends a heartbeat every `MC_HEARTBEAT_INTERVAL_MS` (default 30s)
-  — but ONLY if no other event has been emitted recently. This keeps the
-  DB quiet while still keeping `lastHeartbeat` fresh.
-- API marks an agent **OFFLINE** if no heartbeat has arrived in
-  `MC_OFFLINE_AFTER_MS` (default 90s, ≈3 missed beats).
-- A 10s in-process scheduler does the reaping. Tunable via
-  `MC_REAPER_INTERVAL_MS`.
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `GET` | `/health` | none | Liveness probe (loopback only in production) |
+| `POST` | `/v1/agents/snapshots` | admin key | Ingest a snapshot batch (what the collector calls) |
+| `GET` | `/v1/agents/snapshots` | admin key | Recent snapshots |
+| `GET` | `/v1/agents/:id/snapshots` | admin key | One agent's snapshot history |
+| `GET` | `/v1/agents` | admin key | Agent list |
+| `GET` | `/v1/agents/:id` | admin key | One agent with its recent events and runs |
+| `GET` | `/v1/agents/events/recent` | admin key | Most recent events across the fleet |
+| `GET` | `/v1/agents/events/stream` | admin key | SSE live feed |
 
-## Token and cost reporting
+`MC_ADMIN_KEY` is the only ingest credential. It is presented as a bearer
+token and is never written to the database, the config file or a log.
 
-The dashboard shows what each host used in tokens and what it cost, for the
-current UTC day and month, per host and for the fleet.
+Ingested snapshots are validated against
+[`apps/api/src/snapshot-schema.ts`](apps/api/src/snapshot-schema.ts),
+which rejects anything whose provenance the dashboard cannot vouch for —
+in particular a cost in a currency other than USD, or a cost whose basis
+is not `runtime-estimated`.
 
-- Token counts are **measured**: they come from the OpenClaw runtime's own
-  session usage store.
-- Costs are **estimated** by the runtime's own price table, in USD. They are
-  not provider invoicing, and the payload says so.
-- An unknown value is never rendered as a zero. A host that could not price
-  its usage shows `—`; a host that reported nothing shows "not reported".
+The event-ingest endpoints that the legacy V1 plugin used
+(`/v1/agents/register`, `/v1/agents/events`, `/v1/agents/heartbeat`,
+`/v1/agents/admin/keys`) still exist in the API but are **not part of V2**:
+no agent calls them, and the dashboard's proxy refuses to forward to them
+(see [Authentication and restricted access](#authentication-and-restricted-access)).
 
-The read is part of the existing bounded, read-only collector poll: no new
-agent, no model call, no provider query, no database migration, and no
-change to any bot.
+---
 
-Full details — the schema, the coverage rules, the all-host coverage
-limits and the measured cost of the read — are in
+## Cadence, staleness and retention
+
+The collector's scheduler
+([`packages/collector/src/collector.ts`](packages/collector/src/collector.ts))
+guarantees, in order of importance:
+
+1. **Bounded work.** Each source is polled on a fixed cadence with a
+   per-poll timeout. Nothing can run away.
+2. **No overlap.** A source is never polled while its previous poll is
+   still running — even if that poll ignored its abort signal. A source
+   that hangs is skipped, not doubled up.
+3. **Backoff on failure.** A failing source is retried with exponential
+   backoff up to a ceiling, so a dead remote host cannot become a hot loop.
+4. **Jitter.** The interval is randomised so several sources — and
+   several collectors — never synchronise into a thundering herd.
+5. **Honest freshness.** Health is derived from what actually happened.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `intervalSeconds` | 60 | Poll cadence per host |
+| `jitterMs` | 15 000 | Random extra delay per poll |
+| `timeoutMs` | 20 000 | A poll that takes longer is abandoned, not waited on |
+| `staleAfterMs` | 180 000 | A snapshot older than this is reported `stale`, not `ok` |
+
+Snapshot health is one of four values, and each means something specific:
+
+| Health | Meaning |
+|---|---|
+| `ok` | The last attempt succeeded and the data is inside the freshness budget |
+| `stale` | The last attempt succeeded, but the data is older than the budget |
+| `unreachable` | The last attempt failed |
+| `unknown` | Never attempted — no claim is made |
+
+A failed pull publishes an explicit `unreachable` snapshot with the reason
+`Snapshot pull failed; gateway state unknown`. It is never recorded as a
+green first paint, and an error is never carried over from an earlier run.
+
+**Retention.** The API runs an in-process retention sweep that deletes
+event rows older than `MC_RETENTION_DAYS` (default 30) every
+`MC_RETENTION_INTERVAL_MS` (default 1 hour). The sweep is guarded by a
+file lock so several API processes on one box do not all run it. Run rows
+are kept indefinitely. An offline reaper marks an agent offline once no
+heartbeat has arrived for `MC_OFFLINE_AFTER_MS` (default 90 s).
+
+**Cost.** The token/cost read adds ≈ 2.7 ms of SQL and ≈ 50 ms of wall
+clock per host per poll — roughly a 0.08 % duty cycle on one core. It is
+index-only range scans against covering indexes, against a store the read
+does not write. Measured numbers are in
 [`docs/token-cost.md`](docs/token-cost.md).
 
-## Live activity: the Kanban board
+The measured cost of the *whole* collector poll, including what it
+inherits from the OpenClaw CLI, is in
+[`docs/baseline.md`](docs/baseline.md) — including the known open item
+there about the gateway-status subprocess inflating the day log.
+
+---
+
+## The dashboard
+
+`apps/dashboard` is a Next.js 14 App Router app built with
+`output: "standalone"` and served under the `/agents` base path. It is
+owner-authenticated; unauthenticated visitors never receive agent data.
+
+Views:
+
+- **Overview** — a snapshot panel with the current per-agent state, the
+  agent office and detail view, and the live activity feed.
+- **Agent detail** — `/agents/<agent-id>` — one agent's snapshot, jobs,
+  gateway summary, resources and recent activity.
+- **Live activity** — a chronological stream fed by SSE, so the page
+  updates without a manual refresh. A shared SSE provider serves the
+  overview and the per-agent views. The section has two readings of the
+  same stored data: a **timeline** of observed changes and a **Kanban
+  board** of current job status (see below).
+
+The browser never holds the API admin key. Data is fetched same-origin
+through a server-side proxy that attaches the key server-side.
+
+---
+
+### Live activity: the Kanban board
 
 The live activity section has two readings of the same stored data:
 
@@ -256,63 +330,313 @@ observed-only transition rules, the duplicate handling and the keyboard and
 mobile behaviour — are in
 [`docs/live-kanban.md`](docs/live-kanban.md).
 
-## Limitations discovered in OpenClaw 2026.9.2
+---
 
-These were surprises; full notes live in
-[`packages/plugin/docs/decisions.md`](packages/plugin/docs/decisions.md).
+## Token and cost
 
-1. **No native `run_started`/`run_completed` hooks.** We map
-   `before_agent_run` and `agent_end` to the spec events. The mapping is
-   unambiguous for the embedded runner but is **not** emitted by the
-   Codex app-server harness and the Copilot harness — those rely on
-   their own native compaction and lifecycle. If you bind a Codex-only
-   agent, only `tool_started`/`tool_completed`/`after_compaction` will
-   appear.
-2. **No `thinking` event type.** Closest is `model_call_started`, which
-   carries the model id and timing but no content. We map that to
-   `thinking`. The agent's actual reasoning is **never** sent.
-3. **No `waiting` hook.** Synthesised from idle gaps. v2 may add a real
-   hook once the SDK exposes one.
-4. **No native heartbeat hook.** The plugin owns the timer. Easy to
-   swap if OpenClaw adds one.
-5. **EventSource can't send auth headers in browsers.** Our dashboard
-   uses `?token=` for the SSE endpoint instead of `Authorization: Bearer`.
-   The token is the same admin key. Browsers cache the connection; we
-   re-establish with exponential backoff (1s → 30s).
-6. **Capability registration vs hooks.** Native plugins are expected to
-   register capabilities; we register hooks only. `openclaw doctor`
-   shows the `hook-only` info notice — that is fine.
-7. **`api.registerAgentEventSubscription` is deprecated** in favour of
-   `api.agent.events.registerAgentEventSubscription`. We don't subscribe
-   via the agent-event bus at all — we use `api.on(...)` which is the
-   documented stable path.
-8. **`api.on(...)` with no `eligibleTriggers`** means the handler runs
-   for **all** triggers. We don't gate by trigger on purpose.
-9. **Hook types are open-ended.** The TypeScript types in the host SDK
-   are exhaustive (`PluginHookHandlerMap`) but `api.on` accepts string
-   keys for forward-compat. We use the string names from the catalog.
+The dashboard shows what each host spent — in tokens and in money — for
+the current UTC day and the current UTC month, per host and for the fleet.
 
-## Roadmap (v2)
+- **Token counts are measured.** They come from the OpenClaw runtime's own
+  session-usage store, not from an estimate.
+- **Cost is always an estimate**, and the payload says so: `basis` is
+  always `runtime-estimated`, `currency` is always `USD`. It is the
+  runtime's price applied to a measured count, never a provider invoice.
+- **Coverage is stated, not implied.** `complete` ("fully priced"),
+  `partial` (the amount is a lower bound) or `unknown` ("pricing
+  unknown"), together with the counters that explain why.
+- **Unknown is never zero.** A host that used nothing shows `0`; a host
+  whose cost could not be determined shows `—`; a host that reported
+  nothing shows "not reported". A fleet figure summed from only some
+  hosts is partial by construction.
 
-These would each be a small follow-up PR — none are required for v1.
+The full contract, the coverage rules, the failure modes and the measured
+cost of the read are in [`docs/token-cost.md`](docs/token-cost.md).
 
-- **Commands back to bots.** `POST /v1/agents/:id/commands` (pause,
-  resume, send task). The plugin would subscribe to `cron_reconciled` to
-  surface the agent's existing cron table and to a new
-  `command_received` hook for inbound.
-- **Workflow visualisations.** Render the `tool_started`/`tool_completed`
-  pairs as a horizontal gantt on the detail page.
-- **Multi-process SSE.** Swap the in-process broker for Redis pub/sub
-  once there's a real reason to run >1 API instance.
-- **Per-agent retention overrides.** Some bots produce noise; some
-  produce compliance-grade history. The schema is ready; just needs the
-  config knob.
-- **Webhook dispatcher.** `cron_reconciled` already gives us the cron
-  table — we could optionally turn that into the dashboard's "scheduled
-  jobs" view.
-- **Plugin-side rate limiting.** Right now we cap the queue at 500; a
-  smarter plugin could coalesce adjacent `tool_started`/`tool_completed`
-  pairs into a single `tool` event with duration metadata.
+---
+
+## Authentication and restricted access
+
+Two credentials, with different jobs:
+
+| Credential | Held by | Purpose |
+|---|---|---|
+| `MC_ADMIN_KEY` | API service, collector service, dashboard **server** only | Ingest and read the snapshot API |
+| `MC_OWNER_TOKEN` | Dashboard service only | Proving to the dashboard that the caller is the owner |
+
+**The admin key never reaches the browser.** The dashboard's proxy attaches
+it server-side, on the way to the API.
+
+**Owner sign-in.** The owner presents `MC_OWNER_TOKEN` once at the login
+form. The server exchanges it for a signed, short-lived session cookie
+(`mc_owner_session`, 8 h TTL, HMAC-SHA256 over version + expiry + nonce,
+`HttpOnly`, `SameSite=Strict`, `Secure` in production). The raw token is
+never stored in a cookie, never committed and never exposed as a
+`NEXT_PUBLIC_*` value.
+
+Two-stage gating, on purpose: the Edge middleware checks only whether a
+session cookie is *present* — it cannot see runtime-injected server
+environment, and baking a secret into a bundle is exactly what this
+avoids. The authoritative signature and expiry check runs in the Node
+runtime against `MC_OWNER_TOKEN`.
+
+**The proxy is GET-only with an exact path allowlist**
+([`apps/dashboard/src/app/api/v1/agents/[...path]/route.ts`](<apps/dashboard/src/app/api/v1/agents/[...path]/route.ts>)):
+
+- no mutation verbs — the module exports no other method, so mutations are
+  answered 405 by the router itself;
+- no admin, register or ingest paths;
+- no traversal: a segment must be a plain identifier — never `.`, never
+  `..`, never a percent sign, never a separator;
+- the resolved path is rebuilt from scratch, so the upstream URL can never
+  escape the API prefix;
+- only a `limit` query parameter is forwarded, and only with a numeric
+  value.
+
+**SSE is proxied the same way.** A browser `EventSource` cannot set an
+`Authorization` header, and the old `?token=` workaround leaked the admin
+key into URLs — browser history, nginx access logs, referrers. The browser
+now opens a same-origin stream and the server attaches the key.
+
+**The API base must be loopback.** `normaliseApiBase()` rejects any
+`MC_API_URL` that is not an `http` URL on `127.0.0.1` or `::1`, or that
+carries a username, password, query or fragment, or a path other than
+`/v1/agents`.
+
+**Network restriction.** All three services run with `IPAddressDeny=any`
+and `IPAddressAllow=localhost`. The collector additionally needs egress to
+the four agent hosts, so it carries a generated drop-in that adds exactly
+those four verified `/32` tailnet addresses and nothing else. The drop-in
+must be validated for real systemd enforcement before production.
+
+---
+
+## Production: build, deploy, service boundaries
+
+The authoritative deployment contract is
+[`ops/v2/README.md`](ops/v2/README.md). This section is the short version.
+
+### Service boundaries
+
+All three units live in [`ops/v2/`](ops/v2/):
+
+| File | Purpose |
+|---|---|
+| `menuboard-mc-v2-collector.service` | The bounded pull collector |
+| `menuboard-mc-v2-api.service` | The private snapshot API |
+| `menuboard-mc-v2-web.service` | The owner-authenticated dashboard |
+| `run-collector.sh`, `run-api.sh`, `run-web.sh` | Exec wrappers that read credentials and exec the runtime |
+| `init-db.sh` | One-shot creation of a fresh SQLite database |
+
+Each unit is hardened the same way: `DynamicUser=yes`, `UMask=0077`,
+`NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`,
+`PrivateTmp=yes`, `ProtectKernelTunables`, `ProtectKernelModules`,
+`ProtectControlGroups`, `RestrictSUIDSGID`, a restricted
+`RestrictAddressFamilies`, and a `MemoryMax`/`CPUQuota` ceiling.
+
+The working directory is an immutable, root-owned `/opt/menuboard-mc-v2`
+tree. **No writable bot source is executed by these services.**
+
+### Credentials
+
+| Path | Mode | Contents |
+|---|---|---|
+| `/etc/menuboard-mc-v2/credentials/` | `0700`, root-owned | Directory |
+| `/etc/menuboard-mc-v2/credentials/collector-config` | `0400`, root-owned | The four-host collector config (ids, addresses, pinned fingerprints, credential ids — no secrets) |
+| `/etc/menuboard-mc-v2/credentials/api-key` | `0400`, root-owned | The API admin key |
+| `/etc/menuboard-mc-v2/credentials/owner-token` | `0400`, root-owned | The dashboard owner token |
+| `/etc/menuboard-mc-v2/credentials/ssh-<agent>` | `0400`, root-owned | One SSH credential per agent host |
+| `/etc/menuboard-mc-v2/ssh_known_hosts` | `0644`, root-owned | Exactly the four verified ed25519 host keys |
+| `/etc/menuboard-mc-v2/ssh_askpass.sh` | `0755`, root-owned | The askpass helper |
+
+Credentials are loaded with systemd's `LoadCredential=`, so the values
+exist only in a protected per-service directory. **Only the collector
+receives the four SSH credentials.** The API and dashboard services receive
+the API key; the dashboard additionally receives the owner token. The
+collector refuses to start if its credential mount is not the exact
+root-owned path with the exact expected mode.
+
+Never commit any of these files. The database, the real credentials, the
+host configuration and the build output are deployment-only state and do
+not belong in Git.
+
+### Build
+
+Use a **verified release binary** at `runtime/node` (Node 24.24.0 or a
+later patched 24.x), and build **separately** from any legacy bot or
+website checkout — the V2 tree must not share writable source with a
+running bot. When producing the dashboard's standalone build, copy the
+Next.js `static` and `public` directories into the standalone app path.
+
+### Deploy order
+
+1. Start the **private** services first.
+2. Check they are ready.
+3. Confirm exactly four snapshots arrive, and confirm credential isolation
+   from the normal bot account.
+4. Confirm the API and the health endpoint are private.
+5. **No route changes yet.** First pass the loopback owner sign-in, the
+   wrong-token and forged-cookie checks, the GET-only proxy check and the
+   SSE check.
+6. Only then change nginx: back up the exact existing vhost, change **only**
+   the `/agents` upstream to the dashboard port, run `nginx -t`, reload, and
+   re-check the other site routes.
+7. The legacy public `/v1/agents` route must **not** expose V2. The V2 API
+   is on a different port and the legacy backend stays masked.
+
+### Database
+
+Bootstrap a **new** SQLite database only. Never run `prisma db push`
+against an existing production database — `init-db.sh` creates the file
+once and refuses to touch an existing one.
+
+---
+
+## Rollback
+
+Every step is independent and reversible, and nothing here requires a
+rebuild. Roll back in reverse order of deployment.
+
+1. **Stop the collector.** This halts telemetry immediately. The API and
+   the dashboard keep serving whatever was last collected.
+2. **Restore the previous nginx configuration** from the exact backup taken
+   before the change, run `nginx -t`, then reload. This restores the
+   previous routing for the `/agents` prefix.
+3. **Stop the API and dashboard services.** The `/agents` page will 502
+   until they are started again. No other site is affected — they are
+   separate vhosts.
+4. **Roll back the code** by checking out the previous good commit in the
+   V2 tree, reinstalling runtime dependencies, rebuilding the API and the
+   dashboard, and restarting the two V2 services.
+
+Rules that matter:
+
+- **Do not restart or alter any bot.** A Mission Control rollback touches
+  the three V2 services and nginx. Nothing else.
+- **Keep the V2 private data for diagnosis** unless you have a specific
+  reason to discard it.
+- **Never send the owner token into shared output**, a ticket, or a chat.
+- Rotating the admin key or the owner token is a separate, explicit step —
+  it is not part of a rollback.
+
+The legacy V1 rollback procedure — for the push architecture that is no
+longer deployed — is kept for historical reference in
+[`docs/rollback.md`](docs/rollback.md).
+
+---
+
+## Tests
+
+```bash
+npm install          # once, at the root
+npm test             # Vitest, in every workspace
+npm run lint         # ESLint, in every workspace
+npm run build        # compiles the API, the dashboard and the plugin
+npx tsc --noEmit -p packages/collector/tsconfig.json   # type-check one workspace
+```
+
+| Area | Where |
+|---|---|
+| Allowlist projection | `packages/collector/test/allowlist.test.ts` |
+| Poll scheduler (cadence, no-overlap, backoff, health) | `packages/collector/test/collector.test.ts` |
+| SSH transport (address pinning, fingerprint pinning, fixed argv) | `packages/collector/test/ssh-source.test.ts` |
+| Remote source (tailnet enforcement, GET-only, size cap) | `packages/collector/test/remote-source.test.ts` |
+| Cron SQLite source | `packages/collector/test/cron-sqlite.test.ts` |
+| Local probe | `packages/collector/test/local-source.test.ts` |
+| Gateway probe | `packages/collector/test/gateway-probe.test.ts` |
+| Log summaries and tail | `packages/collector/test/log-summary.test.ts`, `log-tail.test.ts` |
+| Usage read (envelope, helper against a real fixture) | `packages/collector/test/usage-sqlite.test.ts` |
+| Local/remote helper SQL parity | `packages/collector/test/usage-helper-sync.test.ts` |
+| Snapshot schema (new and legacy shapes) | `apps/api/src/snapshot-schema.test.ts` |
+| API routes | `apps/api/src/server.test.ts` |
+| Dashboard formatting and live-state derivation | `apps/dashboard/tests/*.test.ts` |
+| Kanban board (status mapping, run identity, observed-only transitions) | `apps/dashboard/tests/kanban.test.ts` |
+| Dashboard rendering (Playwright) | `apps/dashboard/tests/*.spec.ts` |
+
+CI (`.github/workflows/ci.yml`) runs on every push and pull request to
+`main`: install, Prisma generate, type-check, lint, unit tests, and builds
+of the API, the dashboard and the plugin, on Node 24.x. The Playwright
+suite runs on every push, and on pull requests that carry the
+`run-playwright` label.
+
+---
+
+## Repository layout
+
+```
+openclaw-mission-control/
+├── apps/
+│   ├── api/                # Fastify + Prisma + SQLite: snapshot store, read API, SSE
+│   ├── collector/          # Collector runner: config, health server, snapshot push
+│   └── dashboard/          # Next.js 14 App Router: owner-authenticated UI
+├── packages/
+│   ├── collector/          # V2 collector library: transports, sources, allowlist
+│   ├── shared/             # Shared types + sanitiser (the privacy spine)
+│   ├── plugin/             # LEGACY V1 OpenClaw native plugin — not installed
+│   └── eslint-config/      # Shared ESLint config
+├── ops/
+│   ├── v2/                 # Current: the three V2 units, exec wrappers, db bootstrap
+│   ├── systemd/            # LEGACY V1 unit templates
+│   └── nginx/              # nginx vhost snippets (legacy V1 shapes)
+├── docs/
+│   ├── baseline.md         # Measured cost of the collector poll
+│   ├── live-kanban.md      # The Kanban board: status mapping, runs, transitions
+│   ├── token-cost.md       # Token and cost contract, coverage and failure modes
+│   ├── install.md          # LEGACY V1 plugin install guide
+│   └── rollback.md         # LEGACY V1 push-deployment rollback
+├── .github/workflows/ci.yml
+├── package.json            # npm workspaces root
+├── tsconfig.base.json
+├── SPEC.md                 # The original spec (kept for reference)
+├── README.md               # ← you are here
+└── LICENSE                 # MIT
+```
+
+---
+
+## Legacy V1 (deprecated, not installed)
+
+V1 was a **push** architecture: an OpenClaw native plugin
+(`packages/plugin`) was installed on every agent, sanitised its hook
+events and POSTed them to a public `/v1/agents` API, where agents
+self-registered and minted their own keys.
+
+**V1 is deprecated and is not installed on any agent host.** V2 does not
+install plugins or skills, and does not change OpenClaw services, jobs,
+configuration, prompts or sessions on any monitored host. If you are
+following an old guide that says to run
+`openclaw plugins install …openclaw-mission-control`, stop — that path is
+no longer how the dashboard gets its data.
+
+The V1 code and its documentation are kept in the repository for
+historical reference:
+
+| Artefact | What it was |
+|---|---|
+| [`packages/plugin/`](packages/plugin/) | The V1 OpenClaw native plugin |
+| [`packages/plugin/docs/hook-mapping.md`](packages/plugin/docs/hook-mapping.md) | How V1 mapped OpenClaw hooks to spec events |
+| [`packages/plugin/docs/decisions.md`](packages/plugin/docs/decisions.md) | The V1 decisions log, including the hook limitations V1 worked around and the V1-era roadmap |
+| [`docs/install.md`](docs/install.md) | The V1 plugin install guide |
+| [`docs/rollback.md`](docs/rollback.md) | The V1 push-deployment rollback |
+| [`ops/systemd/`](ops/systemd/) | The V1 unit templates |
+| [`SPEC.md`](SPEC.md) | The original product spec |
+
+---
+
+## Not yet implemented
+
+The following are **not** part of this release and are not documented
+anywhere as if they were:
+
+- **Commands back to bots.** There is no write path from the dashboard to
+  any agent. The collector and the API are read-only towards the fleet by
+  design.
+- **Multi-process SSE.** The live feed is served by an in-process broker,
+  so running more than one API instance would need a shared pub/sub backend.
+- **Per-agent retention overrides.** Retention is one fleet-wide window
+  (`MC_RETENTION_DAYS`); there is no per-host knob yet.
+
+---
 
 ## License
 
@@ -321,30 +645,5 @@ MIT. See [LICENSE](./LICENSE).
 ## Contributing
 
 - `npm install` once at the root.
-- Tests: `npm test` (Vitest in each workspace).
-- Lint: `npm run lint`.
-- Build: `npm run build` (compiles API, dashboard, plugin).
-- Type-check only: `npx tsc --noEmit -p <workspace>/tsconfig.json`.
+- Tests: `npm test`. Lint: `npm run lint`. Build: `npm run build`.
 - Conventional commits. PRs land via squash.
-
-## Repo layout
-
-```
-openclaw-mission-control/
-├── apps/
-│   ├── api/                # Fastify + Prisma + SSE
-│   └── dashboard/          # Next.js 14 App Router + Tailwind
-├── packages/
-│   ├── plugin/             # OpenClaw native plugin
-│   ├── shared/             # Types + sanitiser (the privacy spine)
-│   └── eslint-config/      # Shared ESLint config
-├── ops/
-│   ├── nginx/              # Suggested vhost snippets
-│   └── systemd/            # Optional service unit templates
-├── .github/workflows/ci.yml
-├── package.json            # npm workspaces root
-├── tsconfig.base.json
-├── SPEC.md                 # The original spec (kept for reference)
-├── README.md               # ← you are here
-└── LICENSE                 # MIT
-```

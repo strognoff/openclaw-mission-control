@@ -1,4 +1,21 @@
-# Mission Control — Plugin Install Guide
+# Mission Control — Plugin Install Guide (LEGACY V1 — DO NOT FOLLOW)
+
+> **This guide is obsolete. The V1 plugin is not installed on any agent
+> host, and installing it is not how the dashboard gets its data.**
+>
+> Mission Control V2 is a **passive, read-only collector**: one collector on
+> the gateway host pulls bounded snapshots from the agent hosts over pinned
+> SSH and posts them to a private API. No plugin is installed, no agent or
+> model is invoked, and no agent's OpenClaw configuration, jobs, prompts or
+> sessions are changed.
+>
+> For the current architecture, start at the
+> [repository README](../README.md). For the deployment contract, see
+> [`ops/v2/README.md`](../ops/v2/README.md).
+>
+> What follows is kept **for historical reference only**, so the V1 design
+> and its reasoning stay readable. Every command in it is a no-op or
+> harmful today.
 
 This is the step-by-step guide for installing the OpenClaw Mission Control
 plugin and enrolling your bot in the shared dashboard at
