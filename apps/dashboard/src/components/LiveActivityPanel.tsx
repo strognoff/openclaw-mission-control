@@ -27,6 +27,8 @@ import { useEffect, useRef, useState } from "react";
 import { LiveActivityFeed } from "@/components/LiveActivityFeed";
 import { LiveKanbanBoard } from "@/components/LiveKanbanBoard";
 import { ActivityIcon, GridIcon } from "@/components/icons";
+import { useActivityFullscreen } from "./useActivityFullscreen";
+import styles from "./LiveActivityPanel.module.css";
 
 type LiveActivityView = "timeline" | "kanban";
 
@@ -44,6 +46,8 @@ function isView(value: string | null): value is LiveActivityView {
 export function LiveActivityPanel() {
   const [view, setView] = useState<LiveActivityView>("timeline");
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const { panelRef, toggleRef, mode, pending, toggleFullscreen } = useActivityFullscreen();
+  const expanded = mode !== "none";
 
   // Restore the remembered view after mount. The server always renders the
   // Timeline, so the first paint is never different from the markup.
@@ -81,15 +85,24 @@ export function LiveActivityPanel() {
   };
 
   return (
-    <section>
-      <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+    <section
+      ref={panelRef}
+      aria-labelledby="live-activity-heading"
+      role={expanded ? "dialog" : undefined}
+      aria-modal={expanded || undefined}
+      data-testid="live-activity-section"
+      data-fullscreen-mode={mode}
+      className={expanded ? `${styles.expanded} ${mode === "overlay" ? styles.overlay : ""}` : undefined}
+    >
+      <div className={`mb-3 flex flex-wrap items-end justify-between gap-3 ${styles.header}`}>
         <div>
-          <h3 className="mc-section-title">Live activity</h3>
+          <h3 id="live-activity-heading" className="mc-section-title">Live activity</h3>
           <p className="text-[11px] text-ink-600">
             Streaming via SSE · auto-reconnect
           </p>
         </div>
 
+        <div className="flex flex-wrap items-center gap-2">
         <div
           role="tablist"
           aria-label="Live activity view"
@@ -128,6 +141,22 @@ export function LiveActivityPanel() {
               </button>
             );
           })}
+        </div>
+          <button
+            ref={toggleRef}
+            type="button"
+            aria-label={expanded ? "Exit fullscreen" : "Enter fullscreen"}
+            aria-pressed={expanded}
+            disabled={pending}
+            onClick={() => void toggleFullscreen()}
+            data-testid="live-activity-fullscreen"
+            className="flex items-center gap-1.5 rounded-lg bg-ink-900/60 px-2.5 py-1.5 text-xs font-medium text-ink-200 ring-1 ring-ink-800/60 hover:bg-ink-800/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400 disabled:opacity-60"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5">
+              {expanded ? <path d="M4 9h5V4m11 5h-5V4M4 15h5v5m11-5h-5v5" /> : <path d="M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5" />}
+            </svg>
+            {expanded ? "Exit fullscreen" : "Fullscreen"}
+          </button>
         </div>
       </div>
 

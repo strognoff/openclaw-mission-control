@@ -79,11 +79,11 @@ test.describe("live kanban board with a fleet-sized lane", () => {
     const scheduled = lane(page, "scheduled");
 
     // The count is the whole truth about the lane, not the render size.
-    await expect(scheduled.getByTestId("kanban-lane-count")).toHaveText("105");
+    await expect(scheduled.getByTestId("kanban-lane-count")).toHaveText("166");
     await expect(scheduled.getByTestId("kanban-card")).toHaveCount(LANE_CAP);
     await expect(
       scheduled.getByTestId("kanban-lane-truncation-text"),
-    ).toHaveText(`showing ${LANE_CAP} of 105`);
+    ).toHaveText(`showing ${LANE_CAP} of 166`);
   });
 
   test("shows the rest of a capped lane without asking for more data", async ({
@@ -103,7 +103,7 @@ test.describe("live kanban board with a fleet-sized lane", () => {
     await scheduled.getByTestId("kanban-lane-more").click();
 
     // Every card in the lane is now on the board.
-    await expect(scheduled.getByTestId("kanban-card")).toHaveCount(105);
+    await expect(scheduled.getByTestId("kanban-card")).toHaveCount(166);
     await expect(
       scheduled.getByTestId("kanban-lane-truncation"),
     ).toHaveCount(0);

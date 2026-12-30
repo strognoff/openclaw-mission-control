@@ -1,0 +1,42 @@
+/* The panel stays in its original React tree, even in fallback mode. */
+.expanded {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  padding: max(0.75rem, env(safe-area-inset-top))
+    max(0.75rem, env(safe-area-inset-right))
+    max(0.75rem, env(safe-area-inset-bottom))
+    max(0.75rem, env(safe-area-inset-left));
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--mc-bg);
+}
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  /* The overview page's space-y utilities must not offset the overlay. */
+  margin: 0 !important;
+  z-index: 100;
+}
+
+.expanded .header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--mc-bg);
+  padding-bottom: 0.5rem;
+}
+
+/* The desktop lane flex geometry is untouched. On phones the same board
+   remains intentionally horizontally scrollable. Remove the normal 26rem
+   list cap only while expanded and use the available vertical space. */
+.expanded :global([data-testid="kanban-scroll"]) {
+  height: max(16rem, calc(100vh - 9rem));
+  height: max(16rem, calc(100dvh - 9rem));
+}
+.expanded :global([data-testid="kanban-lane"] > ul) {
+  min-height: 0;
+  max-height: none;
+}

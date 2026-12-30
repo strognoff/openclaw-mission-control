@@ -39,11 +39,10 @@
  *    "Stale / Unknown" lane and says how old the observation is. The board
  *    never presents an old picture as a current one.
  *
- * 4. **Cards move, they do not multiply.** A card's identity is the job on
- *    an agent (`agentId|jobId`), so the same card survives a move between
- *    swimlanes. Each card also carries a stable `runId` identifying the
- *    specific run it refers to, so the same run is never shown twice and a
- *    new run is recognisable as new.
+ * 4. **Observed runs and next executions are different facts.** The job
+ *    identity is agentId|jobId. One last/current run is kept per job, and a
+ *    fresh, strictly future occurrence can appear in Scheduled with its own
+ *    next:<epoch> run identity. Unique job count does not count it twice.
  *
  * 5. **Transitions are observed, never invented.** A transition exists only
  *    where two consecutive real observations of the same job disagree about
@@ -65,7 +64,7 @@ export const KANBAN_LANES = [
   {
     id: "scheduled",
     label: "Scheduled",
-    hint: "Waiting for a known next run",
+    hint: "Verified upcoming executions · soonest first",
   },
   {
     id: "running",
@@ -219,6 +218,73 @@ export interface KanbanCard {
   stale: boolean;
   /** True when the owning agent has no usable observation. */
   unavailable: boolean;
+  /** UI-only projection for a future execution, not a second observed run. */
+  occurrence?: "upcoming";
+  /** Why no future execution is currently provable. */
+  scheduleReason: NoFutureRunReason | "disabled" | null;
+}
+
+/**
+ * One known future execution of one job.
+ *
+ * This is a different fact from a card's status. A card says what the last
+ * observed run did; an execution says when the job runs next. A recurring
+ * job legitimately has both at once — its last run succeeded *and* it runs
+ * again in ten minutes — so the two are kept apart rather than collapsed
+ * into one lane, and the board reports the number of executions separately
+ * from the number of jobs.
+ *
+ * An execution only exists when the stored record proves a future run:
+ *
+ *   - the job is enabled — a disabled schedule is not scheduled;
+ *   - the stored next-run time parses;
+ *   - that time is strictly in the future — once it has passed the board
+ *     stops claiming it, rather than showing a run that cannot happen;
+ *   - it is later than the last recorded run — a next-run that equals or
+ *     trails the last run is a stale schedule, not a new occurrence;
+ *   - for a job that is running right now, it is later than that run's
+ *     start — the in-flight run is never presented a second time as its
+ *     own future execution.
+ */
+export interface ScheduledExecution {
+  /** Identity of the job this execution belongs to: `agentId|jobId`. */
+  id: string;
+  agentId: string;
+  agentName: string;
+  jobId: string;
+  jobName: string;
+  /** The stored next-run time, exactly as the collector recorded it. */
+  nextRunAt: string;
+  /** Epoch ms of the next run — for ordering only. */
+  nextRunAtMs: number;
+  /** Milliseconds from now until the run. Never negative. */
+  dueInMs: number;
+  /** The outcome of the last observed run, for context only. */
+  lastRunStatus: string | null;
+  /** When the last observed run happened, when known. */
+  lastRunAt: string | null;
+  /** True when a run of this job is in flight right now. */
+  running: boolean;
+  /** Freshness of the observation the schedule came from. */
+  availability: AgentAvailability;
+  /** True when that observation is too old to be a current picture. */
+  staleObservation: boolean;
+}
+
+/**
+ * Why an enabled job has no known future run.
+ *
+ * - `unknown`      — the record carries no usable next-run time at all;
+ * - `overdue`      — the next-run time has already passed;
+ * - `stale-next-run` — the next-run time is not later than the last run,
+ *                      so the schedule was never advanced.
+ */
+export type NoFutureRunReason = "unknown" | "overdue" | "stale-next-run" | "stale-observation" | "unavailable";
+
+/** An enabled job the board could not prove has a future run. */
+export interface NoFutureRunJob {
+  card: KanbanCard;
+  reason: NoFutureRunReason;
 }
 
 /** One observed status change of one job. */
@@ -289,6 +355,35 @@ export interface KanbanBoard {
   notScheduledCount: number;
   /** Up to five names of those jobs, for the board footer. */
   notScheduledNames: string[];
+  /**
+   * The known future executions, earliest first.
+   *
+   * One entry per job. This is the Scheduled lane's content, and its
+   * count is a count of *executions*, not of jobs.
+   */
+  scheduledExecutions: ScheduledExecution[];
+  /**
+   * The next upcoming execution of each agent, earliest first.
+   *
+   * This is the "what runs next, per bot" answer, and it is a view of the
+   * same executions — never a second source of truth.
+   */
+  nextPerAgent: ScheduledExecution[];
+  /**
+   * Enabled jobs the board could not prove have a future run.
+   *
+   * These are labelled as not scheduled, with the reason, rather than
+   * being quietly counted as upcoming work.
+   */
+  noFutureRunJobs: NoFutureRunJob[];
+  /**
+   * How many distinct jobs the board knows about.
+   *
+   * A job can appear twice — once as its last observed run and once as
+   * its next scheduled execution — and this is the number that never
+   * counts it twice.
+   */
+  uniqueJobCount: number;
 }
 
 import type { JobSummary, SnapshotRecord } from "@openclaw-mc/shared";
@@ -585,12 +680,10 @@ function deriveRunIdentities(
   ordered: SnapshotRecord[],
 ): Map<string, RunIdentity> {
   const identities = new Map<string, RunIdentity>();
-  const lastRunAtSeen = new Map<string, string | null>();
 
   for (const snapshot of ordered) {
     for (const job of snapshot.jobs ?? []) {
       const previous = identities.get(job.id);
-      const seenLastRunAt = lastRunAtSeen.get(job.id) ?? null;
       const start = runStartMs(job, snapshot);
       const startKey = start === null ? null : new Date(start).toISOString();
 
@@ -656,7 +749,6 @@ function deriveRunIdentities(
         });
       }
 
-      lastRunAtSeen.set(job.id, job.lastRunAt ?? null);
     }
   }
 
@@ -680,6 +772,47 @@ function observationsByAgent(
     );
   }
   return byAgent;
+}
+
+/** Schedule timestamps must carry an explicit offset, never browser-local time. */
+function parseScheduleMs(value: string | null | undefined): number | null {
+  if (typeof value !== "string") return null;
+  const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/i.exec(value);
+  if (!parts) return null;
+  const [,y,m,d,h,min,sec] = parts;
+  const year=Number(y), month=Number(m), day=Number(d);
+  const leap=year%4===0 && (year%100!==0 || year%400===0);
+  const days=[31,leap?29:28,31,30,31,30,31,31,30,31,30,31];
+  if (month<1 || month>12 || day<1 || day>days[month-1] || Number(h)>23 || Number(min)>59 || Number(sec??0)>59) return null;
+  return parseMs(value);
+}
+
+function futureRunReason(
+  job: JobSummary, snapshot: SnapshotRecord, availability: AgentAvailability,
+  nowMs: number | null, identity: RunIdentity | undefined,
+): NoFutureRunReason | "disabled" | null {
+  if (!job.enabled) return "disabled";
+  if (availability === "unavailable") return "unavailable";
+  if (availability === "stale") return "stale-observation";
+  const next = parseScheduleMs(job.nextRunAt);
+  const last = parseScheduleMs(job.lastRunAt);
+  const start = job.running ? parseScheduleMs(identity?.startKey) : null;
+  if (nowMs === null || !Number.isFinite(nowMs) || parseScheduleMs(snapshot.collectedAt) === null ||
+      next === null || (job.lastRunAt != null && last === null) || (job.running && start === null)) return "unknown";
+  if ((last !== null && next <= last) || (start !== null && next <= start)) return "stale-next-run";
+  if (next <= nowMs) return "overdue";
+  return null;
+}
+
+/** Render upcoming occurrences independently from their job's last outcome. */
+function upcomingCards(cards: KanbanCard[], executions: ScheduledExecution[]): KanbanCard[] {
+  const byId = new Map(cards.map(card => [card.id, card]));
+  return executions.flatMap(execution => {
+    const card = byId.get(execution.id);
+    if (!card) return [];
+    return [{ ...card, occurrence: "upcoming" as const, status: "scheduled" as const,
+      runId: `${card.id}|next:${execution.nextRunAtMs}`, nextRunAt: execution.nextRunAt }];
+  });
 }
 
 /** Options for {@link deriveKanbanBoard}. */
@@ -715,6 +848,8 @@ export function deriveKanbanBoard(
   const liveStates = deriveLiveAgentStates(snapshots, nowMs);
 
   const cards: KanbanCard[] = [];
+  const scheduledExecutions: ScheduledExecution[] = [];
+  const noFutureRunJobs: NoFutureRunJob[] = [];
   const transitions: KanbanTransition[] = [];
   const notScheduledNames: string[] = [];
   let notScheduledCount = 0;
@@ -737,10 +872,15 @@ export function deriveKanbanBoard(
       }
 
       const identity = identities.get(job.id);
-      const status = deriveJobStatus(job, availability);
+      const observedStatus = deriveJobStatus(job, availability);
       const age = snapshotAgeMs(newest, nowMs);
+      const scheduleReason = futureRunReason(job, newest, availability, nowMs, identity);
+      // A queued/old next-run value does not prove an upcoming occurrence.
+      // Keep last-run and transition evidence separate from schedule freshness.
+      const status = observedStatus === "scheduled" && scheduleReason !== null
+        ? "unknown" : observedStatus;
 
-      cards.push({
+      const card: KanbanCard = {
         id: `${agentId}|${job.id}`,
         runId: `${agentId}|${job.id}|${identity?.marker ?? "none"}`,
         agentId,
@@ -764,7 +904,21 @@ export function deriveKanbanBoard(
         availability,
         stale: availability === "stale",
         unavailable: availability === "unavailable",
-      });
+        scheduleReason,
+      };
+      cards.push(card);
+      if (scheduleReason === null && nowMs !== null) {
+        const nextRunAt = job.nextRunAt!;
+        const nextRunAtMs = parseScheduleMs(nextRunAt)!;
+        scheduledExecutions.push({
+          id: card.id, agentId, agentName, jobId: job.id, jobName: job.name,
+          nextRunAt, nextRunAtMs, dueInMs: nextRunAtMs - nowMs,
+          lastRunStatus: card.lastRunStatus, lastRunAt: card.lastRunAt,
+          running: job.running, availability, staleObservation: false,
+        });
+      } else if (scheduleReason !== null && scheduleReason !== "disabled") {
+        noFutureRunJobs.push({ card, reason: scheduleReason });
+      }
     }
 
     // Observed transitions: only where two consecutive real observations
@@ -809,8 +963,19 @@ export function deriveKanbanBoard(
     (a, b) => (parseMs(b.at) ?? 0) - (parseMs(a.at) ?? 0),
   );
 
+  scheduledExecutions.sort((a,b) => a.nextRunAtMs - b.nextRunAtMs || a.id.localeCompare(b.id));
+  const nextPerAgent: ScheduledExecution[] = [];
+  const agentSeen = new Set<string>();
+  for (const execution of scheduledExecutions) {
+    if (!agentSeen.has(execution.agentId)) {
+      agentSeen.add(execution.agentId);
+      nextPerAgent.push(execution);
+    }
+  }
   const lanes = KANBAN_LANES.map((lane) => {
-    const all = sortCards(cards.filter((c) => c.status === lane.id));
+    const all = lane.id === "scheduled"
+      ? upcomingCards(cards, scheduledExecutions)
+      : sortCards(cards.filter((c) => c.status === lane.id));
     const visible = all.slice(0, Math.max(0, maxCardsPerLane));
     return {
       id: lane.id,
@@ -874,6 +1039,10 @@ export function deriveKanbanBoard(
     agents,
     notScheduledCount,
     notScheduledNames,
+    scheduledExecutions,
+    nextPerAgent,
+    noFutureRunJobs,
+    uniqueJobCount: cards.length,
   };
 }
 
@@ -895,10 +1064,10 @@ export function laneCards(
     const lane = board.lanes.find((l) => l.id === laneId);
     return lane ? lane.cards : [];
   }
-  return sortCards(board.cards.filter((c) => c.status === laneId)).slice(
-    0,
-    MAX_CARDS_PER_LANE_EXPANDED,
-  );
+  const all = laneId === "scheduled"
+    ? upcomingCards(board.cards, board.scheduledExecutions)
+    : sortCards(board.cards.filter((c) => c.status === laneId));
+  return all.slice(0, MAX_CARDS_PER_LANE_EXPANDED);
 }
 
 /**

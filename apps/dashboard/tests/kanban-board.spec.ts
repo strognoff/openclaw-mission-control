@@ -168,7 +168,7 @@ test.describe("live kanban board", () => {
     // and its skipped job was neither a success nor a failure. Both are
     // Scheduled — neither may be shown as Completed or Blocked.
     const scheduled = lane(page, "scheduled").getByTestId("kanban-card");
-    await expect(scheduled).toHaveCount(2);
+    await expect(scheduled).toHaveCount(5);
 
     const waiting = scheduled.filter({ hasText: "Fixture Alpha Waiting Job" });
     await expect(waiting).toHaveCount(1);
@@ -178,16 +178,20 @@ test.describe("live kanban board", () => {
     await expect(skipped).toHaveCount(1);
     await expect(skipped).toHaveAttribute("data-status", "scheduled");
 
-    // Neither of them may be shown as a success or a failure.
-    await expect(scheduled.filter({ hasText: "Fixture Bravo Job" })).toHaveCount(
-      0,
-    );
+    // Upcoming executions are separate from the last outcome.
+    await expect(scheduled.filter({ hasText: "Fixture Bravo Job" })).toHaveCount(1);
+    await expect(scheduled.filter({ hasText: "Fixture Alpha Idle Job" })).toHaveCount(1);
+    await expect(scheduled.filter({ hasText: /^Fixture Alpha Job/ })).toHaveCount(1);
+    await expect(page.getByTestId("kanban-unique-job-count")).toHaveText("6 unique jobs shown");
+    await expect(page.getByTestId("kanban-upcoming-count")).toHaveText("5 verified upcoming executions");
+    await expect(page.getByTestId("kanban-next-agent")).toHaveCount(2);
   });
 
   test("says when a job is waiting for a known next run", async ({ page }) => {
     const scheduled = lane(page, "scheduled").getByTestId("kanban-card");
     const waiting = scheduled.filter({ hasText: "Fixture Alpha Waiting Job" });
     await expect(waiting).toContainText(/next run/i);
+    await expect(waiting).toContainText(/Europe\/London/);
 
     // A skipped run is reported as skipped, not as a success.
     const skipped = scheduled.filter({ hasText: "Fixture Alpha Skipped Job" });
@@ -260,7 +264,7 @@ test.describe("live kanban board", () => {
     await expect(transitions).toContainText("Fixture Alpha Job");
   });
 
-  test("never shows the same card or run twice", async ({ page }) => {
+  test("never shows the same run twice; recurring jobs may also have one upcoming occurrence", async ({ page }) => {
     const cards = page.getByTestId("kanban-card");
     const count = await cards.count();
     expect(count).toBeGreaterThan(0);
@@ -271,7 +275,7 @@ test.describe("live kanban board", () => {
     expect(new Set(ids).size).toBe(ids.length);
 
     const cardIds = await cards.evaluateAll((nodes) =>
-      nodes.map((n) => (n as HTMLElement).dataset.job ?? ""),
+      nodes.filter(n => (n as HTMLElement).dataset.occurrence !== "upcoming").map((n) => (n as HTMLElement).dataset.job ?? ""),
     );
     expect(new Set(cardIds).size).toBe(cardIds.length);
   });

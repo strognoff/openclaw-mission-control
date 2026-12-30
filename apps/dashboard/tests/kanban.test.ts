@@ -31,6 +31,7 @@ import {
   MAX_TRANSITIONS,
 } from "@/lib/kanban";
 import { STALE_AFTER_MS } from "@/lib/live-state";
+import { londonLabelWithAbbreviation } from "@/lib/london-time";
 
 const NOW = Date.parse("2026-12-30T00:00:00.000Z");
 
@@ -929,5 +930,64 @@ describe("deriveKanbanBoard — shape", () => {
 
     expect(board.cards[0].observedAgeMs).toBe(600_000);
     expect(board.cards[0].observedAt).toBe(iso(-600_000));
+  });
+});
+
+describe("scheduled executions", () => {
+  it("shows future occurrences independently of successful, failed and running outcomes without double-counting jobs", () => {
+    const board = deriveKanbanBoard([snapshot({ agentId: "a", collectedAt: iso(-10_000), jobs: [
+      job({ id: "ok", status: "ok", lastRunAt: iso(-60_000), nextRunAt: iso(300_000) }),
+      job({ id: "failed", status: "error", lastRunAt: iso(-120_000), nextRunAt: iso(100_000) }),
+      job({ id: "run", running: true, activeDurationMs: 30_000, lastRunAt: iso(-120_000), nextRunAt: iso(200_000) }),
+      job({ id: "ok", status: "ok", nextRunAt: iso(400_000) }),
+    ] })], { nowMs: NOW });
+    expect(board.uniqueJobCount).toBe(3);
+    expect(board.cards).toHaveLength(3);
+    expect(board.scheduledExecutions.map(x => x.jobId)).toEqual(["failed","run","ok"]);
+    expect(board.nextPerAgent.map(x => x.jobId)).toEqual(["failed"]);
+    expect(board.lanes.find(l=>l.id==="completed")?.totalCount).toBe(1);
+    expect(board.lanes.find(l=>l.id==="failed")?.totalCount).toBe(1);
+    expect(board.lanes.find(l=>l.id==="running")?.totalCount).toBe(1);
+    expect(board.lanes.find(l=>l.id==="scheduled")?.totalCount).toBe(3);
+    const shown=board.lanes.flatMap(l=>l.cards);
+    expect(new Set(shown.map(c=>c.runId)).size).toBe(shown.length);
+    expect(laneCards(board,"scheduled",true).map(c=>c.jobId)).toEqual(["failed","run","ok"]);
+  });
+  it("rejects missing, timezone-less, overdue, stale, disabled and non-advanced times", () => {
+    const board=deriveKanbanBoard([
+      snapshot({agentId:"a",collectedAt:iso(-10_000),jobs:[
+        job({id:"missing",status:"queued"}),
+        job({id:"local",nextRunAt:"2026-12-30T00:05:00"}),
+        job({id:"bad-date",nextRunAt:"2027-02-30T09:00:00Z"}),
+        job({id:"overdue",nextRunAt:iso(0)}),
+        job({id:"old",lastRunAt:iso(100_000),nextRunAt:iso(100_000)}),
+        job({id:"running-old",running:true,activeDurationMs:2_000,nextRunAt:iso(-12_000)}),
+        job({id:"running-unknown",running:true,nextRunAt:iso(30_000)}),
+        job({id:"disabled",enabled:false,status:"error",nextRunAt:iso(30_000)}),
+      ]}),
+      snapshot({agentId:"b",collectedAt:iso(-STALE_AFTER_MS-1000),jobs:[job({id:"stale",nextRunAt:iso(30_000)})]}),
+      snapshot({agentId:"c",collectedAt:iso(-10_000),health:"unreachable",jobs:[job({id:"unavailable",nextRunAt:iso(30_000)})]}),
+    ],{nowMs:NOW});
+    expect(board.scheduledExecutions).toHaveLength(0);
+    const reasons=Object.fromEntries(board.cards.map(c=>[c.jobId,c.scheduleReason]));
+    expect(reasons).toMatchObject({missing:"unknown",local:"unknown","bad-date":"unknown",overdue:"overdue",old:"stale-next-run","running-old":"stale-next-run","running-unknown":"unknown",disabled:"disabled",stale:"stale-observation",unavailable:"unavailable"});
+    expect(board.cards.find(c=>c.jobId==="missing")?.status).toBe("unknown");
+  });
+  it("orders next per agent globally and expires an occurrence without inventing a transition", () => {
+    const snapshots=[
+      snapshot({agentId:"a",collectedAt:iso(-10_000),jobs:[job({id:"a1",nextRunAt:iso(10_000)}),job({id:"a2",nextRunAt:iso(30_000)})]}),
+      snapshot({agentId:"b",collectedAt:iso(-10_000),jobs:[job({id:"b1",nextRunAt:iso(5_000)})]}),
+    ];
+    const board=deriveKanbanBoard(snapshots,{nowMs:NOW});
+    expect(board.nextPerAgent.map(x=>x.jobId)).toEqual(["b1","a1"]);
+    const after=deriveKanbanBoard(snapshots,{nowMs:NOW+10_000});
+    expect(after.nextPerAgent.map(x=>x.jobId)).toEqual(["a2"]);
+    expect(after.transitions).toEqual(board.transitions);
+    expect(after.noFutureRunJobs.map(x=>x.reason)).toEqual(["overdue","overdue"]);
+  });
+  it("formats UK's absolute date and GMT/BST using real DST rules", () => {
+    expect(londonLabelWithAbbreviation("2026-12-30T09:13:00Z")).toBe("09:13 GMT (Europe/London) · 30 Dec 2026");
+    expect(londonLabelWithAbbreviation("2026-07-01T09:13:00Z")).toBe("10:13 BST (Europe/London) · 01 Jul 2026");
+    expect(londonLabelWithAbbreviation("2026-07-01T23:30:00Z")).toBe("00:30 BST (Europe/London) · 02 Jul 2026");
   });
 });

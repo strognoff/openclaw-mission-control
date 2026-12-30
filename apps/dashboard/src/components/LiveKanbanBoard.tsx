@@ -22,7 +22,7 @@
  * a tab stop.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   useAgents,
   useNow,
@@ -37,6 +37,7 @@ import {
   WaitingIcon,
 } from "@/components/icons";
 import { agentAccent, agentInitial } from "@/lib/agent-colors";
+import { londonLabelWithAbbreviation } from "@/lib/london-time";
 import {
   deriveKanbanBoard,
   isNeutralStatus,
@@ -69,7 +70,8 @@ export function LiveKanbanBoard() {
     [snapshots, now, agents],
   );
 
-  const totalCards = board.cards.length;
+  const totalCards = board.uniqueJobCount;
+  const missingNext = board.agents.filter(agent => !board.nextPerAgent.some(next => next.agentId === agent.agentId));
   const noObservation = board.agents.filter((a) => a.noObservation);
 
   // Lanes the reader has asked to see in full. This is client-side state
@@ -127,6 +129,28 @@ export function LiveKanbanBoard() {
         </div>
       ) : null}
 
+      <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-ink-400" data-testid="kanban-job-summary">
+        <span data-testid="kanban-unique-job-count">{board.uniqueJobCount} unique jobs shown</span>
+        <span data-testid="kanban-upcoming-count">{board.scheduledExecutions.length} verified upcoming executions</span>
+        {board.noFutureRunJobs.length > 0 && <span>{board.noFutureRunJobs.length} enabled jobs without a verified next run</span>}
+      </div>
+      <section aria-label="Next run per bot" data-testid="kanban-next-per-agent" className="mb-3">
+        <h4 className="mb-1 text-[11px] font-semibold text-ink-400">Next per bot · UK time</h4>
+        <div className="flex flex-wrap gap-2">
+          {board.nextPerAgent.map(next => {
+            const accent = agentAccent(next.agentId);
+            return <div key={next.agentId} data-testid="kanban-next-agent" data-agent={next.agentId} data-next-at={next.nextRunAt}
+              className={`rounded-lg px-2 py-1 text-[11px] ring-1 ${accent.chipBg} ${accent.chipText} ${accent.chipRing}`}>
+              <span className="font-semibold">{next.agentName}:</span> {next.jobName}
+              <time className="block font-mono" dateTime={next.nextRunAt}>{londonLabelWithAbbreviation(next.nextRunAt)}</time>
+            </div>;
+          })}
+          {missingNext.map(agent => <div key={agent.agentId} className="rounded-lg bg-ink-900/60 px-2 py-1 text-[11px] text-ink-500 ring-1 ring-ink-800/60">
+            {agent.name}: no verified next run
+          </div>)}
+        </div>
+      </section>
+
       {/* The board itself. Scrollable sideways, and keyboard scrollable.
 
           The lanes share the available width equally once there is a
@@ -182,7 +206,7 @@ export function LiveKanbanBoard() {
                   </li>
                 ) : (
                   shown.map((card) => (
-                    <KanbanCardView key={card.id} card={card} />
+                    <KanbanCardView key={card.runId} card={card} now={now} />
                   ))
                 )}
               </ul>
@@ -304,7 +328,7 @@ export function LiveKanbanBoard() {
  * colour), the status the stored evidence supports, and the timestamp that
  * justifies it.
  */
-function KanbanCardView({ card }: { card: KanbanCard }) {
+function KanbanCardView({ card, now }: { card: KanbanCard; now: number | null }) {
   const accent = agentAccent(card.agentId);
   const tone = KANBAN_STATUS_TONES[card.status];
 
@@ -315,6 +339,7 @@ function KanbanCardView({ card }: { card: KanbanCard }) {
       data-agent={card.agentId}
       data-job={card.jobId}
       data-run-id={card.runId}
+      data-occurrence={card.occurrence ?? "observed"}
       data-accent={accent.name}
       className={`rounded-lg border border-ink-800/70 border-l-2 ${accent.border} bg-ink-900/50 p-2`}
     >
@@ -356,11 +381,16 @@ function KanbanCardView({ card }: { card: KanbanCard }) {
       </div>
 
       <p
-        className="mt-1.5 truncate text-[10px] text-ink-500"
+        className={`mt-1.5 text-[10px] text-ink-500 ${card.occurrence === "upcoming" ? "break-words" : "truncate"}`}
         data-testid="kanban-card-time"
       >
-        <CardTimestamp card={card} />
+        <CardTimestamp card={card} now={now} />
       </p>
+      {card.occurrence !== "upcoming" && card.scheduleReason && (
+        <p className="mt-1 break-words text-[10px] text-ink-500" data-testid="kanban-schedule-reason">
+          {scheduleReasonText(card.scheduleReason)}
+        </p>
+      )}
     </li>
   );
 }
@@ -371,7 +401,7 @@ function KanbanCardView({ card }: { card: KanbanCard }) {
  * Each status has exactly one honest explanation, and every one of them
  * carries a real timestamp taken from the stored observation.
  */
-function CardTimestamp({ card }: { card: KanbanCard }) {
+function CardTimestamp({ card, now }: { card: KanbanCard; now: number | null }) {
   if (card.status === "running") {
     return (
       <>
@@ -388,12 +418,7 @@ function CardTimestamp({ card }: { card: KanbanCard }) {
         {card.lastDurationMs !== null
           ? ` · took ${formatMs(card.lastDurationMs)}`
           : ""}
-        {card.nextRunAt ? (
-          <>
-            {" · next run "}
-            <ClientShortTime iso={card.nextRunAt} />
-          </>
-        ) : null}
+
       </>
     );
   }
@@ -417,19 +442,16 @@ function CardTimestamp({ card }: { card: KanbanCard }) {
   }
 
   if (card.status === "scheduled") {
-    const skipped = isNeutralStatus(card.lastRunStatus)
-      ? " · last run skipped"
+    const neutral = isNeutralStatus(card.lastRunStatus)
+      ? ` · last run ${card.lastRunStatus}`
       : "";
     return card.nextRunAt ? (
       <>
-        next run <ClientShortTime iso={card.nextRunAt} />
-        {" · "}
-        <ClientCountdown iso={card.nextRunAt} />
-        {skipped}
+        next run <time dateTime={card.nextRunAt}>{londonLabelWithAbbreviation(card.nextRunAt)}</time>
+        {" · "}{countdown(card.nextRunAt, now)}
+        {neutral}
       </>
-    ) : (
-      <>scheduled · next run time unknown{skipped}</>
-    );
+    ) : <>next run time unknown</>;
   }
 
   // Unknown — always say why we cannot tell.
@@ -463,31 +485,25 @@ function formatMs(ms: number | null | undefined): string {
   return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
-/**
- * Countdown to a future timestamp.
- *
- * Rendered after mount so the server and the first client paint agree —
- * the same reason ClientTime exists.
- */
-function ClientCountdown({ iso }: { iso: string }) {
-  const [text, setText] = useState("");
-  useEffect(() => {
-    const target = Date.parse(iso);
-    if (!Number.isFinite(target)) return;
-    const update = () => {
-      const diff = target - Date.now();
-      if (diff <= 0) {
-        setText("due now");
-        return;
-      }
-      const minutes = Math.floor(diff / 60_000);
-      if (minutes < 1) setText("in <1m");
-      else if (minutes < 60) setText(`in ${minutes}m`);
-      else setText(`in ${Math.floor(minutes / 60)}h ${minutes % 60}m`);
-    };
-    update();
-    const id = setInterval(update, 30_000);
-    return () => clearInterval(id);
-  }, [iso]);
-  return <>{text || "\u00A0"}</>;
+/** Countdown uses the same existing board clock, no per-card timers or polls. */
+function countdown(iso: string, now: number | null): string {
+  const target = Date.parse(iso);
+  if (now === null || !Number.isFinite(target)) return "time unknown";
+  const diff = target - now;
+  if (diff <= 0) return "time passed";
+  const minutes = Math.floor(diff / 60_000);
+  if (minutes < 1) return "in <1m";
+  if (minutes < 60) return `in ${minutes}m`;
+  return `in ${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+function scheduleReasonText(reason: NonNullable<KanbanCard["scheduleReason"]>): string {
+  switch (reason) {
+    case "disabled": return "Schedule disabled";
+    case "overdue": return "Next run overdue — awaiting fresh scheduler evidence";
+    case "stale-next-run": return "Next run not advanced beyond recorded run";
+    case "stale-observation": return "Next run unverified — stale observation";
+    case "unavailable": return "Next run unverified — observation unavailable";
+    default: return "Next run time unknown";
+  }
 }

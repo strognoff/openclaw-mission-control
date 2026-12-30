@@ -311,9 +311,11 @@ The live activity section has two readings of the same stored data:
 
 - **Timeline** — what changed, as a stream of observed differences (the
   original view, unchanged).
-- **Kanban** — what every bot's work is doing right now, as one card per
-  job on status swimlanes: Scheduled, Running, Completed, Blocked and
-  Stale / Unknown.
+- **Kanban** — current run outcomes on Running, Completed, Blocked and
+  Stale / Unknown lanes, plus a separate Scheduled lane of verified future
+  executions. A recurring job can have a successful/failed/running occurrence
+  and a later scheduled occurrence at the same time. Unique jobs and upcoming
+  executions are counted separately; the future occurrence has its own ID.
 
 Both views read the same snapshot rows the dashboard already holds, through
 the same live-stream provider. Switching between them costs no extra
@@ -327,9 +329,13 @@ board fails closed rather than guessing:
   completion time. A completion time on its own is never enough — the same
   field also carries skipped and cancelled runs, and records whose outcome
   could not be determined.
-- **Scheduled** needs the job to be enabled *and* either a concrete
-  next-run time or an explicit queued/pending status. Enabled on its own
-  says only that the job has not been retired.
+- **Scheduled** needs an enabled job, a fresh usable snapshot and a valid
+  timezone-qualified next-run time strictly after now, its recorded last run
+  and any active run start. Queued/pending without a verified future time is
+  not a scheduled execution. Overdue, stale, disabled and unknown times are
+  labelled separately; no future time is inferred from an old schedule.
+  The Scheduled lane and the next-run-per-bot strip are chronological, using
+  absolute date and time in Europe/London (GMT/BST, including DST).
 - A run that was skipped or cancelled is neither completed nor blocked, and
   a failure label overrides a contradictory success status.
 
@@ -340,8 +346,10 @@ appears. The completion time on a card is the collector's own recorded
 completion for that run, and is left empty when it cannot be attributed;
 the snapshot time is never substituted for it.
 
-**The lane count is the truth.** A lane's count is the number of jobs it
-really holds, never the number of cards that happened to be rendered. The
+**The lane count is the truth.** The Scheduled lane counts future executions;
+the other lanes count observed job outcomes. Lane sums can include a job
+twice (last outcome and next execution); the separate unique-job count never
+does. Counts never depend on the number of cards rendered. The
 board renders up to 100 cards per lane; a lane holding more says so
 explicitly ("showing 100 of 143") instead of quietly dropping the rest, and
 offers a **show all** button that reveals the remainder. The expansion is
@@ -350,7 +358,10 @@ costs no request, no poll and no API call. Even expanded, a lane stays
 bounded, and a lane that exceeds that bound keeps the same "showing N of M"
 note, so the number on the board is never a claim the board cannot back.
 Each lane scrolls inside its own bounded height rather than stretching the
-page.
+page. The Live Activity **Fullscreen** control expands the existing panel
+using native browser fullscreen, with a fixed accessible fallback for browsers
+that do not support it. Escape/Exit restores focus and normal layout; the same
+live stream and board are reused.
 
 **The board fills the window.** The dashboard uses the full width of the
 browser window — the only gutter is the page's own responsive padding — so
