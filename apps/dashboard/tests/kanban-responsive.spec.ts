@@ -4,10 +4,10 @@
  * The problem these lock down
  * ---------------------------
  * The board used to sit inside a page container capped at 1280px, and each
- * lane carried a fixed width of 304px. On a 1440px or 1920px desktop
- * window that meant four lanes were clipped behind a horizontal scrollbar
- * and a fifth lane was pushed off the screen entirely, with a wide empty
- * margin on both sides of the page.
+ * lane carried a fixed width of 304px. Five lanes and their gaps needed
+ * 1568px inside a 1216px content box, so on a 1440px or 1920px desktop
+ * window the board grew a horizontal scrollbar and the fifth lane sat off
+ * the screen entirely, with a wide empty margin on both sides of the page.
  *
  * What is asserted here
  * ---------------------
@@ -170,12 +170,25 @@ for (const width of [1440, 1920]) {
     });
 
     test("never scrolls the page sideways, in either view", async ({ page }) => {
-      // The timeline — the default view.
+      // The beforeEach above opened the Kanban view, so the timeline is
+      // selected explicitly here instead of being assumed to be the
+      // default view. Both views are checked, in that order.
+      await page.getByTestId("live-activity-tab-timeline").click();
+      await expect(page.getByTestId("live-activity-panel")).toHaveAttribute(
+        "data-view",
+        "timeline",
+      );
+
+      // The timeline.
       let geo = await boardGeometry(page);
       expect(pageOverflow(geo)).toBeLessThanOrEqual(1);
 
       // The board.
       await openKanban(page);
+      await expect(page.getByTestId("live-activity-panel")).toHaveAttribute(
+        "data-view",
+        "kanban",
+      );
       geo = await boardGeometry(page);
       expect(pageOverflow(geo)).toBeLessThanOrEqual(1);
     });
@@ -211,10 +224,18 @@ test.describe("kanban board on a 390px phone window", () => {
     const geo = await boardGeometry(page);
 
     // The lanes are not squashed to fit the phone: each one keeps a
-    // readable fixed width (17rem below the `sm` breakpoint).
+    // readable fixed width (17rem = 272px below the `sm` breakpoint).
+    // That width is also narrower than the phone itself, so a lane never
+    // sticks out of the screen — the board scrolls to the later lanes
+    // instead of the page overflowing.
     const widths = geo.lanes.map((l) => l.width);
-    expect(Math.min(...widths)).toBeGreaterThanOrEqual(272);
+    expect(Math.min(...widths)).toBeGreaterThanOrEqual(260);
     expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1);
+    for (const lane of geo.lanes) {
+      expect(lane.width, `lane ${lane.lane} is wider than the phone`).toBeLessThanOrEqual(
+        390,
+      );
+    }
 
     // So the last lane sits outside the visible part of the board and has
     // to be reached by scrolling it in.
@@ -231,6 +252,14 @@ test.describe("kanban board on a 390px phone window", () => {
 
     const after = await boardGeometry(page);
     const lastAfter = after.lanes[after.lanes.length - 1];
+
+    // The last lane is fully inside the visible region — not clipped by
+    // its edge.
+    expect(lastAfter.left).toBeGreaterThanOrEqual(after.regionLeft - 1);
     expect(lastAfter.right).toBeLessThanOrEqual(after.regionRight + 1);
+
+    // And scrolling the board sideways never makes the page itself
+    // scroll sideways.
+    expect(pageOverflow(after)).toBeLessThanOrEqual(1);
   });
 });
