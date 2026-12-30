@@ -305,6 +305,17 @@ through a server-side proxy that attaches the key server-side.
 
 ---
 
+### Isolated build retention (Quinn)
+
+`ops/v2/cleanup-isolated-builds.py` defaults to a dry run. On Quinn, a local
+user timer runs it daily with a 24-hour age guard and the optional 8-GiB npm
+content-cache threshold. It only removes ignored `node_modules` and dashboard
+`.next` directories inside verified isolated Mission Control Git worktrees.
+It keeps the latest build, skips active worktrees, rejects symlinked or tracked
+paths, and leaves source, videos, credentials, sessions, databases, production
+and production rollbacks untouched. It does not poll bots or invoke models.
+Run `python3 ops/v2/test_cleanup_isolated_builds.py` for guard tests.
+
 ### Live activity: the Kanban board
 
 The live activity section has two readings of the same stored data:
