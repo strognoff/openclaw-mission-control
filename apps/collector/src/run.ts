@@ -18,6 +18,7 @@ import { Collector, SshSource, projectSnapshot } from "@openclaw-mc/collector";
 import { ConfigError, loadConfig } from "./config.js";
 import { startHealthServer, type HealthView } from "./health-server.js";
 import { pushSnapshot } from "./push.js";
+import { EilikFeed, startEilikServer } from "./eilik-feed.js";
 
 const DEFAULT_CONFIG_PATH = "/etc/openclaw-mission-control/collector.json";
 
@@ -61,6 +62,22 @@ async function main(): Promise<void> {
     log("error", "protected four-host configuration required");
     process.exit(78);
   }
+  let eilikFeed: EilikFeed | null = null;
+  let eilikServer: Awaited<ReturnType<typeof startEilikServer>> | null = null;
+  if (process.env.MC_EILIK_FEED === "1") {
+    const local = config.hosts.find(h => h.id === "quinn");
+    const peer = config.hosts.find(h => h.id === "nova");
+    try {
+      if (!local || !peer) throw Error("missing fixed host");
+      const candidate = new EilikFeed();
+      eilikServer = await startEilikServer(local.address,peer.address,candidate);
+      eilikFeed = candidate;
+      log("info","optional Eilik private feed enabled");
+    } catch {
+      // Optional feed failure cannot interrupt Mission Control or trigger another poll.
+      log("warn","optional Eilik private feed unavailable");
+    }
+  }
   const sources = config.hosts.map(host => new SshSource({ host, timeoutMs: Math.min(config.timeoutMs, 15000) }));
   const collector = new Collector({
     sources,
@@ -74,6 +91,7 @@ async function main(): Promise<void> {
       error: (m) => log("error", m),
     },
     onSnapshot: async (snapshot) => {
+      try { eilikFeed?.observe(snapshot); } catch { log("warn","Eilik projection skipped"); }
       state.lastPollAt = Date.now();
       state.polls++;
       const result = await pushSnapshot({
@@ -104,6 +122,7 @@ async function main(): Promise<void> {
       log("warn", "source " + sourceId + " snapshot pull failed");
       const host = config.hosts.find(h => h.id === sourceId);
       if (!host) return;
+      eilikFeed?.markUnknown(sourceId);
       // A failed attempt is an observation of collector reachability only,
       // not proof the agent is offline. Never retain a green first paint.
       void pushSnapshot({ apiBase: config.apiBase, adminKey,
@@ -172,6 +191,7 @@ async function main(): Promise<void> {
     log("info", "shutting down");
     collector.stop();
     await health.close();
+    await eilikServer?.close();
     process.exit(0);
   };
 

@@ -715,3 +715,5 @@ MIT. See [LICENSE](./LICENSE).
 - `npm install` once at the root.
 - Tests: `npm test`. Lint: `npm run lint`. Build: `npm run build`.
 - Conventional commits. PRs land via squash.
+### Optional physical Eilik status feed
+The collector can project its already collected in-memory snapshots into a fixed four-bot, sanitized read-only feed. Off by default; when explicitly enabled, only a literal private Quinn tailnet address and exact Nova socket peer are allowed. GET /eilik-status on the separate private listener (8795); no public nginx route, owner token, raw job identifiers, logs or credentials. Initial baseline is quiet, only a new meaningful observed failure/recovery generates an opaque event. Unknown or stale data does not prove a bot is down. No added host polling, model calls, or publication claims.
