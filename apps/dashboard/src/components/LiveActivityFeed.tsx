@@ -29,6 +29,7 @@ import {
   statusColors,
   summarizeEvent,
 } from "@/lib/format";
+import { agentAvatarClass, agentInitial } from "@/lib/agent-colors";
 import { ClientShortTime } from "@/components/ClientTime";
 import {
   ActivityIcon,
@@ -132,30 +133,6 @@ const TYPE_LABEL: Record<string, string> = {
 };
 
 const ALL_TAB = "all";
-
-function avatarColor(agentId: string): string {
-  const palette = [
-    "from-indigo-500/40 to-sky-500/40 text-indigo-200",
-    "from-fuchsia-500/40 to-pink-500/40 text-fuchsia-200",
-    "from-emerald-500/40 to-teal-500/40 text-emerald-200",
-    "from-amber-500/40 to-orange-500/40 text-amber-200",
-    "from-rose-500/40 to-red-500/40 text-rose-200",
-    "from-violet-500/40 to-purple-500/40 text-violet-200",
-    "from-cyan-500/40 to-blue-500/40 text-cyan-200",
-  ];
-  let hash = 0;
-  for (let i = 0; i < agentId.length; i++) {
-    hash = (hash * 31 + agentId.charCodeAt(i)) >>> 0;
-  }
-  return palette[hash % palette.length];
-}
-
-function avatarLetter(agentName: string): string {
-  const trimmed = agentName.trim();
-  if (!trimmed) return "?";
-  const m = trimmed.match(/[a-zA-Z0-9]/);
-  return (m?.[0] ?? trimmed[0]).toUpperCase();
-}
 
 function aggregateEvents(
   events: Event[],
@@ -543,12 +520,12 @@ export function LiveActivityFeed({ maxBuffer: _maxBuffer = 500 }: Props = {}) {
                 {/* Agent avatar */}
                 <div className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br ring-1 ring-white/5">
                   <span
-                    className={`absolute inset-0 rounded-full bg-gradient-to-br ${avatarColor(
+                    className={`absolute inset-0 rounded-full bg-gradient-to-br ${agentAvatarClass(
                       entry.agentId,
                     )} opacity-60`}
                   />
                   <span className="relative text-[11px] font-semibold">
-                    {avatarLetter(entry.agentName)}
+                    {agentInitial(entry.agentName)}
                   </span>
                 </div>
 

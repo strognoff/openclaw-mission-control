@@ -1,0 +1,415 @@
+"use client";
+
+/**
+ * LiveKanbanBoard — the live activity board.
+ *
+ * A read-only Kanban view of the same stored observations the live activity
+ * timeline already renders. One card per scheduled job, sitting in the
+ * swimlane its own stored evidence puts it in:
+ *
+ *   Queued  ->  Running  ->  Completed
+ *                       \->  Blocked
+ *   Stale / Unknown   (when the observation cannot be trusted)
+ *
+ * Every bot keeps one colour everywhere it appears — the card's left border,
+ * the chip on the card and the swatch in the legend all use the same accent,
+ * so a card can be traced back to its bot at a glance.
+ *
+ * The board is strictly read-only: cards are not draggable, nothing is
+ * written, and every value shown comes from the snapshot rows the dashboard
+ * already holds. The only interaction is horizontal scrolling, which is
+ * keyboard reachable because the scroll container is a labelled region with
+ * a tab stop.
+ */
+
+import { useEffect, useMemo, useState } from "react";
+import {
+  useAgents,
+  useNow,
+  useSnapshots,
+} from "@/components/LiveStreamProvider";
+import { ClientShortTime, ClientTime } from "@/components/ClientTime";
+import {
+  ActivityIcon,
+  RunCompleteIcon,
+  RunFailedIcon,
+  RunIcon,
+  WaitingIcon,
+} from "@/components/icons";
+import { agentAccent, agentInitial } from "@/lib/agent-colors";
+import {
+  deriveKanbanBoard,
+  KANBAN_STATUS_TONES,
+  type KanbanCard,
+  type KanbanStatus,
+} from "@/lib/kanban";
+
+/** Icon per swimlane. */
+const LANE_ICON: Record<KanbanStatus, React.ReactNode> = {
+  queued: <WaitingIcon className="h-3.5 w-3.5" />,
+  running: <RunIcon className="h-3.5 w-3.5" />,
+  completed: <RunCompleteIcon className="h-3.5 w-3.5" />,
+  failed: <RunFailedIcon className="h-3.5 w-3.5" />,
+  unknown: <ActivityIcon className="h-3.5 w-3.5" />,
+};
+
+export function LiveKanbanBoard() {
+  const snapshots = useSnapshots();
+  const now = useNow();
+  const agents = useAgents();
+
+  const board = useMemo(
+    () =>
+      deriveKanbanBoard(snapshots, {
+        nowMs: now,
+        knownAgents: agents.map((a) => ({ id: a.id, name: a.name })),
+      }),
+    [snapshots, now, agents],
+  );
+
+  const totalCards = board.cards.length;
+  const noObservation = board.agents.filter((a) => a.noObservation);
+
+  return (
+    <section aria-label="Live job board" data-testid="kanban-board">
+      {/* Legend — one colour per bot, each swatch labelled in text. */}
+      {board.agents.length > 0 ? (
+        <div
+          className="mb-3 flex flex-wrap items-center gap-2"
+          data-testid="kanban-legend"
+        >
+          <span className="text-[11px] uppercase tracking-[0.18em] text-ink-500">
+            Bots
+          </span>
+          {board.agents.map((agent) => {
+            const accent = agentAccent(agent.agentId);
+            return (
+              <span
+                key={agent.agentId}
+                data-testid="kanban-legend-agent"
+                data-agent={agent.agentId}
+                data-accent={accent.name}
+                className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] ring-1 ${accent.chipBg} ${accent.chipText} ${accent.chipRing}`}
+                title={
+                  agent.noObservation
+                    ? `${agent.name} — no observation received`
+                    : `${agent.name} — ${agent.cardCount} card${agent.cardCount === 1 ? "" : "s"}`
+                }
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${accent.dot}`}
+                  aria-hidden
+                />
+                <span className="font-medium">{agent.name}</span>
+                <span className="font-mono text-[10px] opacity-70">
+                  {agent.noObservation ? "no obs" : agent.cardCount}
+                </span>
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {/* The board itself. Scrollable sideways, and keyboard scrollable. */}
+      <div
+        className="mc-scroll flex gap-3 overflow-x-auto pb-3"
+        role="region"
+        aria-label="Job status board"
+        tabIndex={0}
+        data-testid="kanban-scroll"
+      >
+        {board.lanes.map((lane) => {
+          const tone = KANBAN_STATUS_TONES[lane.id];
+          return (
+            <section
+              key={lane.id}
+              aria-label={`${lane.label} lane`}
+              data-testid="kanban-lane"
+              data-lane={lane.id}
+              className="mc-card flex w-[17rem] shrink-0 flex-col overflow-hidden sm:w-[19rem]"
+            >
+              <header className="flex items-center justify-between gap-2 border-b border-ink-800/70 px-3 py-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className={tone.text}>{LANE_ICON[lane.id]}</span>
+                  <h4 className="truncate text-xs font-semibold text-ink-200">
+                    {lane.label}
+                  </h4>
+                </div>
+                <span
+                  className={`mc-pill px-2 text-[10px] ${tone.bg} ${tone.text} ${tone.ring}`}
+                  data-testid="kanban-lane-count"
+                >
+                  {lane.cards.length}
+                </span>
+              </header>
+              <p className="px-3 pt-2 text-[10px] leading-tight text-ink-600">
+                {lane.hint}
+              </p>
+              <ul className="mc-scroll flex max-h-[26rem] flex-1 flex-col gap-2 overflow-y-auto p-2">
+                {lane.cards.length === 0 ? (
+                  <li className="px-1 py-6 text-center text-[11px] text-ink-600">
+                    No jobs here
+                  </li>
+                ) : (
+                  lane.cards.map((card) => (
+                    <KanbanCardView key={card.id} card={card} />
+                  ))
+                )}
+              </ul>
+            </section>
+          );
+        })}
+      </div>
+
+      {/* Recent, bounded history of observed transitions. */}
+      {board.transitions.length > 0 ? (
+        <div className="mc-card mt-3 overflow-hidden">
+          <div className="flex items-center justify-between border-b border-ink-800/70 px-3 py-2">
+            <h4 className="text-xs font-semibold text-ink-200">
+              Recent transitions
+            </h4>
+            <span className="font-mono text-[10px] text-ink-600">
+              {board.transitions.length}
+            </span>
+          </div>
+          <ul className="mc-scroll divide-y divide-ink-800/60">
+            {board.transitions.map((transition) => {
+              const accent = agentAccent(transition.agentId);
+              const from = KANBAN_STATUS_TONES[transition.from];
+              const to = KANBAN_STATUS_TONES[transition.to];
+              return (
+                <li
+                  key={transition.id}
+                  data-testid="kanban-transition"
+                  data-from={transition.from}
+                  data-to={transition.to}
+                  className="flex items-center gap-2 px-3 py-1.5"
+                >
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${accent.dot}`}
+                    aria-hidden
+                  />
+                  <span className="truncate text-xs text-ink-200">
+                    {transition.jobName}
+                  </span>
+                  <span
+                    className={`shrink-0 rounded px-1 py-0.5 text-[10px] ${from.bg} ${from.text}`}
+                  >
+                    {from.label}
+                  </span>
+                  <span className="shrink-0 text-[10px] text-ink-600">→</span>
+                  <span
+                    className={`shrink-0 rounded px-1 py-0.5 text-[10px] ${to.bg} ${to.text}`}
+                  >
+                    {to.label}
+                  </span>
+                  <span className="ml-auto shrink-0 font-mono text-[10px] text-ink-500">
+                    <ClientShortTime iso={transition.at} />
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
+
+      {/* Anything the board deliberately left off is stated, not hidden. */}
+      {board.notScheduledCount > 0 ? (
+        <p
+          className="mt-2 text-[11px] text-ink-600"
+          data-testid="kanban-not-scheduled"
+        >
+          {board.notScheduledCount} retired job
+          {board.notScheduledCount === 1 ? "" : "s"} not shown (
+          {board.notScheduledNames.join(", ")}
+          {board.notScheduledCount > board.notScheduledNames.length ? "…" : ""})
+          — no longer scheduled and no failure to report.
+        </p>
+      ) : null}
+
+      {noObservation.length > 0 ? (
+        <p
+          className="mt-2 text-[11px] text-ink-600"
+          data-testid="kanban-no-observation"
+        >
+          {noObservation.map((a) => a.name).join(", ")}: no observation received —
+          data unavailable, no cards shown.
+        </p>
+      ) : null}
+
+      {totalCards === 0 && noObservation.length === 0 ? (
+        <p className="mt-3 text-xs text-ink-500" data-testid="kanban-empty">
+          No job observations yet — the collector has not recorded a job list.
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/**
+ * One job card.
+ *
+ * The card carries the job's name, the bot that owns it (in that bot's
+ * colour), the status the stored evidence supports, and the timestamp that
+ * justifies it.
+ */
+function KanbanCardView({ card }: { card: KanbanCard }) {
+  const accent = agentAccent(card.agentId);
+  const tone = KANBAN_STATUS_TONES[card.status];
+
+  return (
+    <li
+      data-testid="kanban-card"
+      data-status={card.status}
+      data-agent={card.agentId}
+      data-job={card.jobId}
+      data-run-id={card.runId}
+      data-accent={accent.name}
+      className={`rounded-lg border border-ink-800/70 border-l-2 ${accent.border} bg-ink-900/50 p-2`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <span
+          className="min-w-0 flex-1 truncate text-xs font-medium text-ink-100"
+          title={card.jobName}
+        >
+          {card.jobName}
+        </span>
+        <span
+          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-gradient-to-br ${accent.avatar}`}
+          title={card.agentName}
+        >
+          <span className="text-[9px] font-semibold">
+            {agentInitial(card.agentName)}
+          </span>
+        </span>
+      </div>
+
+      <div className="mt-1.5 flex flex-wrap items-center gap-1">
+        <span
+          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ring-1 ${tone.bg} ${tone.text} ${tone.ring}`}
+          data-testid="kanban-card-status"
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${tone.dot}`}
+            aria-hidden
+          />
+          {tone.label}
+        </span>
+        <span
+          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ring-1 ${accent.chipBg} ${accent.chipText} ${accent.chipRing}`}
+          data-testid="kanban-card-agent"
+          data-accent={accent.name}
+        >
+          {card.agentName}
+        </span>
+      </div>
+
+      <p
+        className="mt-1.5 truncate text-[10px] text-ink-500"
+        data-testid="kanban-card-time"
+      >
+        <CardTimestamp card={card} />
+      </p>
+    </li>
+  );
+}
+
+/**
+ * The line that justifies the card's status.
+ *
+ * Each status has exactly one honest explanation, and every one of them
+ * carries a real timestamp taken from the stored observation.
+ */
+function CardTimestamp({ card }: { card: KanbanCard }) {
+  if (card.status === "running") {
+    return (
+      <>
+        running for {formatMs(card.activeDurationMs)} · started{" "}
+        <ClientTime iso={card.startedAt} />
+      </>
+    );
+  }
+
+  if (card.status === "completed") {
+    return (
+      <>
+        last run <ClientTime iso={card.lastRunAt} />
+        {card.lastDurationMs !== null
+          ? ` · took ${formatMs(card.lastDurationMs)}`
+          : ""}
+      </>
+    );
+  }
+
+  if (card.status === "failed") {
+    return (
+      <>
+        failed <ClientTime iso={card.lastRunAt ?? card.observedAt} />
+        {card.errorReason ? ` · ${card.errorReason}` : ""}
+      </>
+    );
+  }
+
+  if (card.status === "queued") {
+    return card.nextRunAt ? (
+      <>
+        next run <ClientShortTime iso={card.nextRunAt} />
+        {" · "}
+        <ClientCountdown iso={card.nextRunAt} />
+      </>
+    ) : (
+      <>scheduled · next run time unknown</>
+    );
+  }
+
+  // Unknown — always say why we cannot tell.
+  if (card.unavailable) {
+    return <>observation unusable — data unavailable</>;
+  }
+  return (
+    <>
+      observation <ClientTime iso={card.observedAt} /> — stale, status not
+      trusted
+    </>
+  );
+}
+
+function formatMs(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) return "—";
+  const total = Math.max(0, Math.round(ms / 1000));
+  if (total < 60) return `${total}s`;
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  if (minutes < 60) return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+/**
+ * Countdown to a future timestamp.
+ *
+ * Rendered after mount so the server and the first client paint agree —
+ * the same reason ClientTime exists.
+ */
+function ClientCountdown({ iso }: { iso: string }) {
+  const [text, setText] = useState("");
+  useEffect(() => {
+    const target = Date.parse(iso);
+    if (!Number.isFinite(target)) return;
+    const update = () => {
+      const diff = target - Date.now();
+      if (diff <= 0) {
+        setText("due now");
+        return;
+      }
+      const minutes = Math.floor(diff / 60_000);
+      if (minutes < 1) setText("in <1m");
+      else if (minutes < 60) setText(`in ${minutes}m`);
+      else setText(`in ${Math.floor(minutes / 60)}h ${minutes % 60}m`);
+    };
+    update();
+    const id = setInterval(update, 30_000);
+    return () => clearInterval(id);
+  }, [iso]);
+  return <>{text || "\u00A0"}</>;
+}

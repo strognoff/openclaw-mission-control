@@ -231,6 +231,31 @@ Full details — the schema, the coverage rules, the all-host coverage
 limits and the measured cost of the read — are in
 [`docs/token-cost.md`](docs/token-cost.md).
 
+## Live activity: the Kanban board
+
+The live activity section has two readings of the same stored data:
+
+- **Timeline** — what changed, as a stream of observed differences (the
+  original view, unchanged).
+- **Kanban** — what every bot's work is doing right now, as one card per
+  job on status swimlanes: Queued, Running, Completed, Blocked and
+  Stale / Unknown.
+
+Both views read the same snapshot rows the dashboard already holds, through
+the same live-stream provider. Switching between them costs no extra
+request, no extra poll and no API change, and the board is read-only —
+cards are not draggable and nothing is written.
+
+A status is only claimed when the stored evidence supports it. A host whose
+observation is stale, or that was never observed at all, is shown as
+explicitly unknown rather than guessed at, and each bot keeps one colour
+everywhere it appears.
+
+Full details — the status mapping, the run identities, the
+observed-only transition rules, the duplicate handling and the keyboard and
+mobile behaviour — are in
+[`docs/live-kanban.md`](docs/live-kanban.md).
+
 ## Limitations discovered in OpenClaw 2026.9.2
 
 These were surprises; full notes live in

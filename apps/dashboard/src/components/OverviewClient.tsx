@@ -17,7 +17,7 @@ import {
 import { ClientTime } from "@/components/ClientTime";
 import { AgentCard } from "@/components/AgentCard";
 import { SummaryTiles } from "@/components/SummaryTiles";
-import { LiveActivityFeed } from "@/components/LiveActivityFeed";
+import { LiveActivityPanel } from "@/components/LiveActivityPanel";
 import { OfficeView } from "@/components/OfficeView";
 import {
   useAgents,
@@ -362,17 +362,7 @@ export function AgentsSection() {
 }
 
 export function LiveActivitySection() {
-  return (
-    <section>
-      <div className="mb-3 flex items-end justify-between">
-        <h3 className="mc-section-title">Live activity</h3>
-        <p className="text-[11px] text-ink-600">
-          Streaming via SSE · auto-reconnect
-        </p>
-      </div>
-      <LiveActivityFeed />
-    </section>
-  );
+  return <LiveActivityPanel />;
 }
 
 function EmptyAgentsCard() {
