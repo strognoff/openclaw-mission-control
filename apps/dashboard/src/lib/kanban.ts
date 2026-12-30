@@ -64,7 +64,7 @@ export const KANBAN_LANES = [
   {
     id: "scheduled",
     label: "Scheduled",
-    hint: "Verified upcoming executions · soonest first",
+    hint: "Next verified job per bot · soonest first",
   },
   {
     id: "running",
@@ -148,6 +148,9 @@ export const KANBAN_STATUS_TONES: Record<
  * cap says so ("showing 100 of 143") and can be expanded by the reader.
  */
 export const MAX_CARDS_PER_LANE = 100;
+
+/** The Scheduled lane shows only one next occurrence per bot, up to four. */
+export const MAX_NEXT_BOTS_IN_LANE = 4;
 
 /**
  * Maximum cards rendered per lane once the reader asks to see the rest.
@@ -358,8 +361,8 @@ export interface KanbanBoard {
   /**
    * The known future executions, earliest first.
    *
-   * One entry per job. This is the Scheduled lane's content, and its
-   * count is a count of *executions*, not of jobs.
+   * One entry per job, retained as evidence; the Scheduled lane displays
+   * only the earliest execution per bot, capped at four.
    */
   scheduledExecutions: ScheduledExecution[];
   /**
@@ -974,9 +977,11 @@ export function deriveKanbanBoard(
   }
   const lanes = KANBAN_LANES.map((lane) => {
     const all = lane.id === "scheduled"
-      ? upcomingCards(cards, scheduledExecutions)
+      ? upcomingCards(cards, nextPerAgent.slice(0, MAX_NEXT_BOTS_IN_LANE))
       : sortCards(cards.filter((c) => c.status === lane.id));
-    const visible = all.slice(0, Math.max(0, maxCardsPerLane));
+    // Scheduled is deliberately limited to next-per-bot, not a hidden
+    // expansion of every future execution. Other lanes keep their caps.
+    const visible = lane.id === "scheduled" ? all : all.slice(0, Math.max(0, maxCardsPerLane));
     return {
       id: lane.id,
       label: lane.label,
@@ -1060,14 +1065,12 @@ export function laneCards(
   laneId: KanbanStatus,
   expanded: boolean,
 ): KanbanCard[] {
-  if (!expanded) {
+  if (!expanded || laneId === "scheduled") {
     const lane = board.lanes.find((l) => l.id === laneId);
     return lane ? lane.cards : [];
   }
-  const all = laneId === "scheduled"
-    ? upcomingCards(board.cards, board.scheduledExecutions)
-    : sortCards(board.cards.filter((c) => c.status === laneId));
-  return all.slice(0, MAX_CARDS_PER_LANE_EXPANDED);
+  return sortCards(board.cards.filter((c) => c.status === laneId))
+    .slice(0, MAX_CARDS_PER_LANE_EXPANDED);
 }
 
 /**

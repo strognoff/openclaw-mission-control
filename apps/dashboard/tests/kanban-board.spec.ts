@@ -164,39 +164,24 @@ test.describe("live kanban board", () => {
     await expect(completed).toContainText("Fixture Bravo Job");
     await expect(completed).toHaveAttribute("data-status", "completed");
 
-    // Alpha's waiting job has a known next run but no recorded outcome,
-    // and its skipped job was neither a success nor a failure. Both are
-    // Scheduled — neither may be shown as Completed or Blocked.
+    // Only the earliest verified next execution per bot belongs here.
     const scheduled = lane(page, "scheduled").getByTestId("kanban-card");
-    await expect(scheduled).toHaveCount(5);
-
-    const waiting = scheduled.filter({ hasText: "Fixture Alpha Waiting Job" });
-    await expect(waiting).toHaveCount(1);
-    await expect(waiting).toHaveAttribute("data-status", "scheduled");
-
-    const skipped = scheduled.filter({ hasText: "Fixture Alpha Skipped Job" });
-    await expect(skipped).toHaveCount(1);
-    await expect(skipped).toHaveAttribute("data-status", "scheduled");
-
-    // Upcoming executions are separate from the last outcome.
-    await expect(scheduled.filter({ hasText: "Fixture Bravo Job" })).toHaveCount(1);
-    await expect(scheduled.filter({ hasText: "Fixture Alpha Idle Job" })).toHaveCount(1);
-    await expect(scheduled.filter({ hasText: /^Fixture Alpha Job/ })).toHaveCount(1);
-    await expect(page.getByTestId("kanban-unique-job-count")).toHaveText("6 unique jobs shown");
-    await expect(page.getByTestId("kanban-upcoming-count")).toHaveText("5 verified upcoming executions");
+    await expect(scheduled).toHaveCount(2);
+    await expect(scheduled.nth(0)).toContainText("Fixture Alpha Job");
+    await expect(scheduled.nth(1)).toContainText("Fixture Bravo Job");
+    await expect(scheduled.filter({ hasText: "Fixture Alpha Waiting Job" })).toHaveCount(0);
+    await expect(scheduled.filter({ hasText: "Fixture Alpha Skipped Job" })).toHaveCount(0);
+    await expect(scheduled.filter({ hasText: "Fixture Alpha Idle Job" })).toHaveCount(0);
+    await expect(page.getByTestId("kanban-unique-job-count")).toHaveText("6 unique jobs observed");
+    await expect(page.getByTestId("kanban-upcoming-count")).toHaveText("2 next scheduled jobs shown (one per bot)");
     await expect(page.getByTestId("kanban-next-agent")).toHaveCount(2);
   });
 
-  test("says when a job is waiting for a known next run", async ({ page }) => {
-    const scheduled = lane(page, "scheduled").getByTestId("kanban-card");
-    const waiting = scheduled.filter({ hasText: "Fixture Alpha Waiting Job" });
-    await expect(waiting).toContainText(/next run/i);
-    await expect(waiting).toContainText(/Europe\/London/);
-
-    // A skipped run is reported as skipped, not as a success.
-    const skipped = scheduled.filter({ hasText: "Fixture Alpha Skipped Job" });
-    await expect(skipped).toContainText(/next run/i);
-    await expect(skipped).toContainText(/last run skipped/i);
+  test("shows the next job's absolute UK time and no expansion", async ({ page }) => {
+    const scheduled = lane(page, "scheduled");
+    await expect(scheduled.getByTestId("kanban-card").first()).toContainText(/next run/i);
+    await expect(scheduled.getByTestId("kanban-card").first()).toContainText(/Europe\/London/);
+    await expect(scheduled.getByTestId("kanban-lane-more")).toHaveCount(0);
   });
 
   test("shows a stale host's job as explicitly unknown, not as idle", async ({

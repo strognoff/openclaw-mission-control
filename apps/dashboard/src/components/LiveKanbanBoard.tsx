@@ -130,8 +130,8 @@ export function LiveKanbanBoard() {
       ) : null}
 
       <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-ink-400" data-testid="kanban-job-summary">
-        <span data-testid="kanban-unique-job-count">{board.uniqueJobCount} unique jobs shown</span>
-        <span data-testid="kanban-upcoming-count">{board.scheduledExecutions.length} verified upcoming executions</span>
+        <span data-testid="kanban-unique-job-count">{board.uniqueJobCount} unique jobs observed</span>
+        <span data-testid="kanban-upcoming-count">{board.lanes.find(lane => lane.id === "scheduled")?.totalCount ?? 0} next scheduled jobs shown (one per bot)</span>
         {board.noFutureRunJobs.length > 0 && <span>{board.noFutureRunJobs.length} enabled jobs without a verified next run</span>}
       </div>
       <section aria-label="Next run per bot" data-testid="kanban-next-per-agent" className="mb-3">

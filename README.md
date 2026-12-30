@@ -312,10 +312,11 @@ The live activity section has two readings of the same stored data:
 - **Timeline** — what changed, as a stream of observed differences (the
   original view, unchanged).
 - **Kanban** — current run outcomes on Running, Completed, Blocked and
-  Stale / Unknown lanes, plus a separate Scheduled lane of verified future
-  executions. A recurring job can have a successful/failed/running occurrence
-  and a later scheduled occurrence at the same time. Unique jobs and upcoming
-  executions are counted separately; the future occurrence has its own ID.
+  Stale / Unknown lanes, plus a separate Scheduled lane showing only the next
+  verified execution per bot (maximum four cards). A recurring job can have
+  a successful/failed/running occurrence and a later scheduled occurrence
+  at the same time. Unique observed jobs and displayed next executions are
+  counted separately; the future occurrence has its own ID.
 
 Both views read the same snapshot rows the dashboard already holds, through
 the same live-stream provider. Switching between them costs no extra
@@ -334,8 +335,9 @@ board fails closed rather than guessing:
   and any active run start. Queued/pending without a verified future time is
   not a scheduled execution. Overdue, stale, disabled and unknown times are
   labelled separately; no future time is inferred from an old schedule.
-  The Scheduled lane and the next-run-per-bot strip are chronological, using
-  absolute date and time in Europe/London (GMT/BST, including DST).
+  The Scheduled lane and the next-run-per-bot strip are chronological; the
+  lane never expands to all future jobs. Both use absolute date and time in
+  Europe/London (GMT/BST, including DST).
 - A run that was skipped or cancelled is neither completed nor blocked, and
   a failure label overrides a contradictory success status.
 
@@ -346,11 +348,12 @@ appears. The completion time on a card is the collector's own recorded
 completion for that run, and is left empty when it cannot be attributed;
 the snapshot time is never substituted for it.
 
-**The lane count is the truth.** The Scheduled lane counts future executions;
-the other lanes count observed job outcomes. Lane sums can include a job
-twice (last outcome and next execution); the separate unique-job count never
-does. Counts never depend on the number of cards rendered. The
-board renders up to 100 cards per lane; a lane holding more says so
+**The lane count is the truth.** The Scheduled lane counts the next
+verified execution shown per bot, up to four; the other lanes count observed
+job outcomes. Lane sums can include a job twice (last outcome and next
+execution); the separate unique-job count never does. Counts never depend
+on the number of cards rendered. The other lanes render up to 100 cards;
+a lane holding more says so
 explicitly ("showing 100 of 143") instead of quietly dropping the rest, and
 offers a **show all** button that reveals the remainder. The expansion is
 client-only — it re-uses the cards the board already holds in memory, so it

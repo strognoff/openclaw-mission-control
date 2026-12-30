@@ -27,7 +27,6 @@ const BASE = (
 ).replace(/\/+$/, "");
 
 /** The per-lane cap the board renders by default. */
-const LANE_CAP = 100;
 
 /** Build a dashboard URL that keeps the "/agents" base path intact. */
 function dashboardUrl(route: string): string {
@@ -75,49 +74,27 @@ test.describe("live kanban board with a fleet-sized lane", () => {
     ).toHaveCount(0);
   });
 
-  test("says how much of a capped lane is shown", async ({ page }) => {
+  test("shows only the two bots' next jobs despite 166 eligible future executions", async ({ page }) => {
     const scheduled = lane(page, "scheduled");
-
-    // The count is the whole truth about the lane, not the render size.
-    await expect(scheduled.getByTestId("kanban-lane-count")).toHaveText("166");
-    await expect(scheduled.getByTestId("kanban-card")).toHaveCount(LANE_CAP);
-    await expect(
-      scheduled.getByTestId("kanban-lane-truncation-text"),
-    ).toHaveText(`showing ${LANE_CAP} of 166`);
+    await expect(scheduled.getByTestId("kanban-lane-count")).toHaveText("2");
+    await expect(scheduled.getByTestId("kanban-card")).toHaveCount(2);
+    await expect(scheduled.getByTestId("kanban-card").filter({ hasText:"Fixture Volume Completed 0" })).toHaveCount(1);
+    await expect(scheduled.getByTestId("kanban-card").filter({ hasText:"Fixture Volume Scheduled 0" })).toHaveCount(1);
+    await expect(page.getByTestId("kanban-unique-job-count")).toHaveText("166 unique jobs observed");
   });
 
-  test("shows the rest of a capped lane without asking for more data", async ({
-    page,
-  }) => {
-    const snapshotReads: string[] = [];
-    page.on("request", (req) => {
-      if (req.url().includes("/api/v1/agents/snapshots")) {
-        snapshotReads.push(req.url());
-      }
-    });
-
+  test("never offers expansion into all of a bot's future jobs", async ({ page }) => {
     const scheduled = lane(page, "scheduled");
-    await expect(scheduled.getByTestId("kanban-card")).toHaveCount(LANE_CAP);
-    const readsBefore = snapshotReads.length;
-
-    await scheduled.getByTestId("kanban-lane-more").click();
-
-    // Every card in the lane is now on the board.
-    await expect(scheduled.getByTestId("kanban-card")).toHaveCount(166);
-    await expect(
-      scheduled.getByTestId("kanban-lane-truncation"),
-    ).toHaveCount(0);
-
-    // The extra cards came from the data already in memory: revealing more
-    // of a lane costs no request.
-    expect(snapshotReads.length).toBe(readsBefore);
+    await expect(scheduled.getByTestId("kanban-lane-more")).toHaveCount(0);
+    await expect(scheduled.getByTestId("kanban-lane-truncation")).toHaveCount(0);
+    await expect(scheduled.getByTestId("kanban-card")).toHaveCount(2);
   });
 
   test("keeps the lane scrollable rather than growing the page", async ({
     page,
   }) => {
-    const scheduled = lane(page, "scheduled");
-    const scroller = scheduled.locator("ul").first();
+    const completed = lane(page, "completed");
+    const scroller = completed.locator("ul").first();
 
     const box = await scroller.evaluate((el) => ({
       scrollHeight: el.scrollHeight,

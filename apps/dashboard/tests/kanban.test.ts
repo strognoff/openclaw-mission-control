@@ -948,10 +948,10 @@ describe("scheduled executions", () => {
     expect(board.lanes.find(l=>l.id==="completed")?.totalCount).toBe(1);
     expect(board.lanes.find(l=>l.id==="failed")?.totalCount).toBe(1);
     expect(board.lanes.find(l=>l.id==="running")?.totalCount).toBe(1);
-    expect(board.lanes.find(l=>l.id==="scheduled")?.totalCount).toBe(3);
+    expect(board.lanes.find(l=>l.id==="scheduled")?.totalCount).toBe(1);
     const shown=board.lanes.flatMap(l=>l.cards);
     expect(new Set(shown.map(c=>c.runId)).size).toBe(shown.length);
-    expect(laneCards(board,"scheduled",true).map(c=>c.jobId)).toEqual(["failed","run","ok"]);
+    expect(laneCards(board,"scheduled",true).map(c=>c.jobId)).toEqual(["failed"]);
   });
   it("rejects missing, timezone-less, overdue, stale, disabled and non-advanced times", () => {
     const board=deriveKanbanBoard([
@@ -989,5 +989,32 @@ describe("scheduled executions", () => {
     expect(londonLabelWithAbbreviation("2026-12-30T09:13:00Z")).toBe("09:13 GMT (Europe/London) · 30 Dec 2026");
     expect(londonLabelWithAbbreviation("2026-07-01T09:13:00Z")).toBe("10:13 BST (Europe/London) · 01 Jul 2026");
     expect(londonLabelWithAbbreviation("2026-07-01T23:30:00Z")).toBe("00:30 BST (Europe/London) · 02 Jul 2026");
+  });
+});
+
+describe("Scheduled lane next-only", () => {
+  it("shows at most four bots' earliest job, never expands every occurrence", () => {
+    const snapshots = ["a","b","c","d"].map((agentId,i) => snapshot({
+      agentId, collectedAt: iso(-1000),
+      jobs: Array.from({length:20},(_,j)=>job({
+        id:`${agentId}-${j}`, status:"ok", lastRunAt:iso(-100_000),
+        nextRunAt:iso(60_000+j*60_000+i*1000),
+      })),
+    }));
+    const board=deriveKanbanBoard(snapshots,{nowMs:NOW,maxCardsPerLane:1});
+    const lane=board.lanes.find(l=>l.id==="scheduled")!;
+    expect(board.uniqueJobCount).toBe(80);
+    expect(board.scheduledExecutions).toHaveLength(80);
+    expect(lane.totalCount).toBe(4);
+    expect(lane.truncated).toBe(false);
+    expect(lane.cards.map(c=>c.jobId)).toEqual(["a-0","b-0","c-0","d-0"]);
+    expect(laneCards(board,"scheduled",true)).toEqual(lane.cards);
+    expect(board.lanes.find(l=>l.id==="completed")?.totalCount).toBe(80);
+  });
+  it("keeps the lane capped at four even if additional bots report",()=>{
+    const snapshots=["a","b","c","d","e"].map((agentId,i)=>snapshot({agentId,collectedAt:iso(-1000),jobs:[job({id:agentId,nextRunAt:iso(60_000+i*1000)})]}));
+    const board=deriveKanbanBoard(snapshots,{nowMs:NOW});
+    expect(board.nextPerAgent).toHaveLength(5);
+    expect(board.lanes.find(l=>l.id==="scheduled")?.cards.map(c=>c.agentId)).toEqual(["a","b","c","d"]);
   });
 });
