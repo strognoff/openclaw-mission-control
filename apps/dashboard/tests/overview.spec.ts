@@ -11,8 +11,10 @@ test.describe("Mission Control dashboard @smoke", () => {
     await expect(page.getByText(/Working/i).first()).toBeVisible();
     await expect(page.getByText(/Idle/i).first()).toBeVisible();
     await expect(page.getByText(/Offline/i).first()).toBeVisible();
-    // The live activity feed renders.
-    await expect(page.getByText(/Live activity/i)).toBeVisible();
+    // The live activity feed renders. It is scoped to the section itself:
+    // the navigation bar carries a link with the same label, so a bare text
+    // match would now match two elements.
+    await expect(page.getByTestId("live-activity-section")).toBeVisible();
   });
 
   test("keys page renders the mint form", async ({ page }) => {

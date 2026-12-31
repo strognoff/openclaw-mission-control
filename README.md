@@ -27,6 +27,7 @@ agent's OpenClaw configuration, jobs, prompts or sessions.
 - [The snapshot API](#the-snapshot-api)
 - [Cadence, staleness and retention](#cadence-staleness-and-retention)
 - [The dashboard](#the-dashboard)
+- [Navigation between sections](#navigation-between-sections)
 - [Token and cost](#token-and-cost)
 - [Authentication and restricted access](#authentication-and-restricted-access)
 - [Production: build, deploy, service boundaries](#production-build-deploy-service-boundaries)
@@ -302,6 +303,75 @@ Views:
 
 The browser never holds the API admin key. Data is fetched same-origin
 through a server-side proxy that attaches the key server-side.
+
+---
+
+### Navigation between sections
+
+The overview is one long page — the fleet snapshot, the token and cost
+disclosure, the agent fleet, the agent office disclosure and the live
+activity board (timeline / Kanban). A compact bar at the top of the
+content links to those sections so the page can be reached without
+scrolling it by hand.
+
+```
+Overview  Token & cost  Fleet & jobs  Agent office  Live activity
+```
+
+| Section | Anchor | What it points at |
+|---|---|---|
+| Overview | `#mc-overview` | the snapshot hero |
+| Token & cost | `#mc-token-cost` | the token and cost disclosure |
+| Fleet & jobs | `#mc-fleet` | the agent fleet and its cards |
+| Agent office | `#mc-agents` | the agent office and detail view disclosure |
+| Live activity | `#mc-live-activity` | the live activity board (timeline / Kanban) |
+
+Behaviour:
+
+- **Desktop** — the links sit in one compact row that sticks to the top of
+  the window while the page scrolls. The bar is **horizontal, never a side
+  column**, so the Kanban board still gets the full width of the window.
+- **Narrow window** — the links collapse behind a "Sections" button that
+  reports its state with `aria-expanded`; Escape closes the menu and puts
+  the focus back on the button.
+- **Active section** — the link of the section being read is marked with
+  `aria-current="true"` and is highlighted; the mark follows the reader
+  as the page scrolls.
+- **Collapsed sections** — following a link to a section that starts closed
+  (token & cost, agent office) opens it, because an anchor into a closed
+  disclosure would land on an empty box.
+- **Keyboard and links** — every link is a real link with a real `href`, so
+  it can be copied, opened in a new tab and reached with the keyboard. The
+  hash stays in the address bar, and the back and forward buttons work.
+
+What it deliberately does not do:
+
+- it adds **no page, no route and no request** — every link is an anchor
+  into the page that is already rendered;
+- it opens **no stream and polls nothing** — the live activity board keeps
+  its own single cached SSE connection;
+- it makes **no model call and exposes no data** — the sections it links
+  to are the sections the page already shows;
+- it leaves `/agents/login` and `/agents/<agent-id>` untouched: the bar
+  belongs to the overview, not to the layout, so the authentication
+  surface is unchanged.
+
+The section list lives in `apps/dashboard/src/lib/dashboard-sections.ts`
+and is used by both the bar and the page, so a link can never point at an
+anchor that does not exist. The browser suite that covers it is
+`apps/dashboard/tests/section-nav.spec.ts`:
+
+```bash
+cd apps/dashboard
+npm run build:test
+npx playwright test --config playwright.nav.config.ts
+```
+
+It runs the built dashboard against the fixture API at 1440px, 1920px and
+390px wide and asserts the links, the sticky bar, the scroll position
+below the bar, the active-section mark, the collapsed sections, the
+keyboard path, that the page never scrolls sideways, and that the Kanban
+board keeps the full width of the window.
 
 ---
 
@@ -651,6 +721,7 @@ npx tsc --noEmit -p packages/collector/tsconfig.json   # type-check one workspac
 | Kanban board (status mapping and the evidence rules behind it, run identity, observed-only transitions) | `apps/dashboard/tests/kanban.test.ts` |
 | Kanban lane capacity (true lane count, the render cap, client-only expansion) | `apps/dashboard/tests/kanban-board-volume.spec.ts` |
 | Kanban responsive layout (full-width board, equal lanes, deliberate board-only scroll on a phone) | `apps/dashboard/tests/kanban-responsive.spec.ts` |
+| Section navigation (links, sticky bar, active section, collapsed sections, keyboard, no sideways scroll, board keeps full width) | `apps/dashboard/tests/section-nav.spec.ts` |
 | Dashboard rendering (Playwright) | `apps/dashboard/tests/*.spec.ts` |
 
 CI (`.github/workflows/ci.yml`) runs on every push and pull request to

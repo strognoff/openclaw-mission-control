@@ -19,6 +19,17 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/*
+ * The section navigation sticks to the top of the window, so a section
+ * followed by an anchor has to land BELOW it instead of underneath it.
+ * `scroll-padding-top` is the one rule that does that for every scroll
+ * into view on the page — anchor clicks, the browser's own fragment
+ * handling and `scrollIntoView()` alike.
+ */
+html {
+  scroll-padding-top: 6rem;
+}
+
 body {
   /* Layered radial gradients give the page depth without being noisy. */
   background-image:

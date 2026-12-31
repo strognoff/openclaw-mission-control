@@ -87,6 +87,7 @@ export function LiveActivityPanel() {
   return (
     <section
       ref={panelRef}
+      id="mc-live-activity"
       aria-labelledby="live-activity-heading"
       role={expanded ? "dialog" : undefined}
       aria-modal={expanded || undefined}

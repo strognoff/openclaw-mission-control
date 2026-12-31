@@ -135,6 +135,7 @@ export function TokenCostPanel({
   return (
     <section className="space-y-4" data-testid="token-cost-panel">
       <details
+        id="mc-token-cost"
         className="rounded-2xl border border-slate-800 bg-slate-900/40 [&[open]_.token-cost-chevron]:rotate-90 [&[open]_.token-cost-hide]:inline [&[open]_.token-cost-show]:hidden"
         data-testid="token-cost-details"
       >

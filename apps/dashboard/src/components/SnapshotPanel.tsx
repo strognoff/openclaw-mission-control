@@ -100,7 +100,7 @@ export function SnapshotPanel() {
   const flagged=fresh.reduce((n,s)=>n+s.failedRunCount,0);
   const newest=current.filter((s):s is SnapshotRecord=>!!s).map(s=>s.collectedAt).sort().at(-1);
   return <section className="space-y-6">
-    <div className="relative overflow-hidden rounded-3xl border border-indigo-500/25 bg-gradient-to-br from-slate-900 via-slate-950 to-indigo-950/50 p-5 shadow-2xl shadow-black/25 sm:p-8">
+    <div id="mc-overview" className="relative overflow-hidden rounded-3xl border border-indigo-500/25 bg-gradient-to-br from-slate-900 via-slate-950 to-indigo-950/50 p-5 shadow-2xl shadow-black/25 sm:p-8">
       <div aria-hidden className="absolute -right-32 -top-32 h-80 w-80 rounded-full bg-indigo-500/10 blur-3xl"/>
       <div className="relative flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -129,7 +129,7 @@ export function SnapshotPanel() {
       {snapshots.length===0&&!snapshotError&&<p className="relative mt-4 text-xs text-amber-300">No observations received yet — the fleet state is unavailable, not idle.</p>}
     </div>
     <TokenCostPanel agents={fleet} latest={latest}/>
-    <div className="flex items-center justify-between gap-2">
+    <div id="mc-fleet" className="flex items-center justify-between gap-2">
       <div><h3 className="text-xl font-semibold text-slate-100">Agent fleet</h3><p className="mt-1 text-xs text-slate-400">Scheduler and host observations · seconds/minutes, not estimates</p></div>
       <span className="whitespace-nowrap rounded-full border border-slate-700 px-3 py-1.5 text-xs text-slate-400">{fleet.length} agents</span>
     </div>
