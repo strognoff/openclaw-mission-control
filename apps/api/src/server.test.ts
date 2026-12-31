@@ -712,6 +712,181 @@ describe("snapshot ingest (pull collector)", () => {
     errorReason: null,
   };
 
+  describe("recovery progress persistence", () => {
+    // The API recovery surface is the one layer the deploy depends on: the
+    // collector hands a snapshot with an optional recovery block, the API
+    // stores it in the `recovery` column and reads it back through the same
+    // normaliser the collector uses. Until now NO api test ever sent a
+    // snapshot containing a recovery field, so this whole path was
+    // unexercised. These tests go through the real HTTP entry point.
+
+    const RECOVERY_ENTRY = {
+      incidentKey: "inc_0123456789abcdef",
+      jobId: "df-pm",
+      jobLabel: "Dark Brief - Recover video pipeline",
+      phase: "upload",
+      status: "retrying",
+      classifiedAs: "admission",
+      safeCause: "await_capacity",
+      attempt: 1,
+      maxAttempts: 3,
+      detectedAt: "2026-12-31T12:00:00.000Z",
+      updatedAt: "2026-12-31T12:05:00.000Z",
+      nextCheckAt: "2026-12-31T12:15:00.000Z",
+      autoRecoverAllowed: true,
+      verified: false,
+    };
+
+    it("stores the recovery block and returns it through the normaliser", async () => {
+      const res = await app.app.inject({
+        method: "POST",
+        url: "/v1/agents/snapshots",
+        headers: { authorization: `Bearer ${ADMIN_KEY}` },
+        payload: {
+          snapshots: [
+            {
+              ...SNAPSHOT,
+              agentId: "quinn-recovery",
+              recovery: { active: [RECOVERY_ENTRY], recent: [] },
+            },
+          ],
+        },
+      });
+      expect(res.statusCode).toBe(202);
+
+      const { getPrisma } = await import("./db.js");
+      const row = await getPrisma().snapshot.findFirst({
+        where: { agentId: "quinn-recovery" },
+      });
+      expect(row).toBeTruthy();
+      // The raw column holds the JSON the API was given.
+      expect(JSON.parse(row!.recovery!)).toMatchObject({
+        active: [expect.objectContaining({ incidentKey: "inc_0123456789abcdef" })],
+      });
+
+      // And the read path hands it back normalised, not raw.
+      const { normaliseRecoverySummary } = await import("@openclaw-mc/shared");
+      const summary = normaliseRecoverySummary(JSON.parse(row!.recovery!));
+      expect(summary).toBeTruthy();
+      expect(summary!.active).toHaveLength(1);
+      expect(summary!.active[0]).toMatchObject({
+        incidentKey: "inc_0123456789abcdef",
+        jobId: "df-pm",
+        phase: "upload",
+        status: "retrying",
+        attempt: 1,
+        maxAttempts: 3,
+        verified: false,
+      });
+    });
+
+    it("refuses a non-digest incident key on read and never forwards it", async () => {
+      const res = await app.app.inject({
+        method: "POST",
+        url: "/v1/agents/snapshots",
+        headers: { authorization: `Bearer ${ADMIN_KEY}` },
+        payload: {
+          snapshots: [
+            {
+              ...SNAPSHOT,
+              agentId: "quinn-recovery-2",
+              recovery: {
+                active: [
+                  {
+                    ...RECOVERY_ENTRY,
+                    incidentKey: "failure for customer Jane Doe jane@example.com",
+                    jobLabel: "skipped for reason: customer Jane Doe",
+                  },
+                ],
+                recent: [],
+              },
+            },
+          ],
+        },
+      });
+      // Ingest accepts it: the column is a JSON blob and the ingest schema
+      // only bounds the key length. The privacy guarantee lives at the READ
+      // boundary - the normaliser - which is where data reaches the panel.
+      expect(res.statusCode).toBe(202);
+
+      const { getPrisma } = await import("./db.js");
+      const rows = await getPrisma().snapshot.findMany({
+        where: { agentId: "quinn-recovery-2" },
+      });
+      expect(rows).toHaveLength(1);
+
+      const { normaliseRecoverySummary } = await import("@openclaw-mc/shared");
+      const summary = normaliseRecoverySummary(JSON.parse(rows[0].recovery!));
+      // A key that is not a digest shape could still carry content, so the
+      // WHOLE entry is dropped - not sanitised, not shortened. When every
+      // entry is refused the summary is null: "nothing to report" and
+      // "something we could not read" are deliberately the same answer, so
+      // the dashboard cannot claim to know about a recovery it could not read.
+      expect(summary).toBeNull();
+      // And the writer-supplied label never survives either: the label is
+      // looked up from the allowlist, never read from the incident.
+      const serialised = JSON.stringify(summary);
+      expect(serialised).not.toContain("Jane Doe");
+      expect(serialised).not.toContain("jane@example.com");
+    });
+
+    it("refuses a stringly-typed verified flag at ingest and stores nothing", async () => {
+      const res = await app.app.inject({
+        method: "POST",
+        url: "/v1/agents/snapshots",
+        headers: { authorization: `Bearer ${ADMIN_KEY}` },
+        payload: {
+          snapshots: [
+            {
+              ...SNAPSHOT,
+              agentId: "quinn-recovery-3",
+              recovery: {
+                active: [
+                  {
+                    ...RECOVERY_ENTRY,
+                    status: "verified",
+                    verified: "true",
+                  },
+                ],
+                recent: [],
+              },
+            },
+          ],
+        },
+      });
+      // A truthy string must never be able to assert that an incident is
+      // verified, so the whole snapshot is refused before it is stored.
+      expect(res.statusCode).toBe(400);
+
+      const { getPrisma } = await import("./db.js");
+      const rows = await getPrisma().snapshot.findMany({
+        where: { agentId: "quinn-recovery-3" },
+      });
+      expect(rows).toHaveLength(0);
+    });
+
+    it("keeps the recovery column null when a snapshot says nothing about recovery", async () => {
+      const res = await app.app.inject({
+        method: "POST",
+        url: "/v1/agents/snapshots",
+        headers: { authorization: `Bearer ${ADMIN_KEY}` },
+        payload: { snapshots: [{ ...SNAPSHOT, agentId: "quinn-recovery-none" }] },
+      });
+      expect(res.statusCode).toBe(202);
+
+      const { getPrisma } = await import("./db.js");
+      const row = await getPrisma().snapshot.findFirst({
+        where: { agentId: "quinn-recovery-none" },
+      });
+      expect(row).toBeTruthy();
+      expect(row!.recovery).toBeNull();
+
+      // And the read path returns null, not an empty success.
+      const { normaliseRecoverySummary } = await import("@openclaw-mc/shared");
+      expect(normaliseRecoverySummary(null)).toBeNull();
+    });
+  });
+
   it("rejects snapshot ingest without a bearer token", async () => {
     const res = await app.app.inject({
       method: "POST",
