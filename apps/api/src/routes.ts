@@ -12,6 +12,7 @@ import {
   EVENT_TYPES,
   AGENT_STATUSES,
   normaliseAdhocRuns,
+  normaliseRecoverySummary,
   type EventType,
   type AgentStatus,
 } from "@openclaw-mc/shared";
@@ -103,6 +104,7 @@ function serializeSnapshot(row: {
   tool: string | null;
   jobs: string;
   adhocRuns?: string | null;
+  recovery?: string | null;
   gateway: string | null;
   resources: string | null;
   tokens: string | null;
@@ -133,6 +135,7 @@ function serializeSnapshot(row: {
     tool: row.tool,
     jobs: parse<unknown[]>(row.jobs, []),
     adhocRuns: normaliseAdhocRuns(parse<unknown>(row.adhocRuns ?? null, null)),
+    recovery: normaliseRecoverySummary(parse<unknown>(row.recovery ?? null, null)),
     gateway: parse<unknown>(row.gateway, null),
     resources: parse<unknown>(row.resources, null),
     tokens: parse<unknown>(row.tokens, null),
@@ -550,6 +553,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
             tool: snap.tool,
             jobs: JSON.stringify(snap.jobs),
             adhocRuns: snap.adhocRuns ? JSON.stringify(snap.adhocRuns) : null,
+            recovery: snap.recovery ? JSON.stringify(snap.recovery) : null,
             gateway: snap.gateway ? JSON.stringify(snap.gateway) : null,
             resources: snap.resources ? JSON.stringify(snap.resources) : null,
             tokens: snap.tokens ? JSON.stringify(snap.tokens) : null,

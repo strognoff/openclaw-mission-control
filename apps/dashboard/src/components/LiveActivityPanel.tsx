@@ -26,6 +26,7 @@
 import { useEffect, useRef, useState } from "react";
 import { LiveActivityFeed } from "@/components/LiveActivityFeed";
 import { LiveKanbanBoard } from "@/components/LiveKanbanBoard";
+import { RecoveryPanel } from "@/components/RecoveryPanel";
 import { ActivityIcon, GridIcon } from "@/components/icons";
 import { useActivityFullscreen } from "./useActivityFullscreen";
 import styles from "./LiveActivityPanel.module.css";
@@ -159,6 +160,16 @@ export function LiveActivityPanel() {
             {expanded ? "Exit fullscreen" : "Fullscreen"}
           </button>
         </div>
+      </div>
+
+      {/* The recovery panel sits above the view switch rather than in a
+          tab of its own: recovery progress is not an alternative view of
+          the activity, it is a second fact about the same observations.
+          It reads the snapshots the page already holds, so it adds no
+          polling and no new connection, and the navigation is
+          unchanged. */}
+      <div className="mb-4">
+        <RecoveryPanel />
       </div>
 
       <div

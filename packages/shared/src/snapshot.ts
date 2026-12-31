@@ -1,4 +1,5 @@
 import type { AdhocRuns } from "./adhoc.js";
+import type { RecoverySummary } from "./recovery.js";
 /**
  * OpenClaw Mission Control — snapshot contract.
  *
@@ -323,6 +324,13 @@ export interface AgentSnapshot {
   jobs: JobSummary[];
   /** Optional bounded native ad hoc receipts; null means unavailable. */
   adhocRuns?: AdhocRuns | null;
+  /**
+   * Optional bounded recovery progress.
+   *
+   * Null means "this host reports no recovery activity" — which is
+   * different from "recovery activity exists but we cannot see it".
+   */
+  recovery?: RecoverySummary | null;
   /** Gateway health. */
   gateway: GatewaySummary | null;
   /** Host resources. */
@@ -378,6 +386,8 @@ export interface SnapshotRecord {
   jobs: JobSummary[];
   /** Optional bounded native ad hoc receipts; null means unavailable. */
   adhocRuns?: AdhocRuns | null;
+  /** Optional bounded recovery progress; null means unavailable. */
+  recovery?: RecoverySummary | null;
   gateway: GatewaySummary | null;
   resources: ResourceSummary | null;
   tokens: TokenSummary | null;

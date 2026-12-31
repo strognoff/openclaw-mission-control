@@ -24,6 +24,7 @@ agent's OpenClaw configuration, jobs, prompts or sessions.
 - [The collector](#the-collector)
 - [Read-only evidence: what may leave a host](#read-only-evidence-what-may-leave-a-host)
 - [The allowlist](#the-allowlist)
+- [Recovery progress](#recovery-progress)
 - [The snapshot API](#the-snapshot-api)
 - [Cadence, staleness and retention](#cadence-staleness-and-retention)
 - [The dashboard](#the-dashboard)
@@ -188,6 +189,86 @@ the host" is decided.
 | `MAX_LOGS` | 40 |
 | `MAX_ID` | 128 |
 | `MAX_USAGE_MODELS` | 20 |
+
+---
+
+## Recovery progress
+
+The dashboard can show how each bot's own recovery is progressing: which
+job stopped, at which pipeline stage, how the failure was classified, how
+many attempts have been used, and when the next check is due.
+
+**It rides the existing snapshot.** The recovery block is part of the same
+payload the collector already publishes, on the same poll, to the same API
+and the same SSE stream. There is no new route, no new connection, no
+extra poll and no model call. The dashboard renders it from the
+snapshots array the page already holds.
+
+### Where the data comes from
+
+Each bot writes its own recovery journal
+(`~/.openclaw/workspace/state/recovery/journal.jsonl`). The read-only
+remote reader picks it up on that host during the same SSH pull that
+already reads the cron table and the `/proc` counters — a fixed,
+discovered path, a hard byte cap, a hard row cap, and a closed
+vocabulary. It is optional: a host with no journal simply reports no
+recovery block, and a malformed row is skipped rather than breaking the
+snapshot.
+
+The reader keeps the **newest row per incident key**, so an incident's
+current state is what is shown and older rows are history.
+
+### What may leave the host
+
+A recovery entry carries exactly these fields and nothing else:
+
+| Field | Meaning |
+|---|---|
+| `incidentKey` | Opaque identity. It identifies, it never describes. |
+| `jobId`, `jobLabel` | Bounded human label for the job. |
+| `phase` | The pipeline stage the work is at. |
+| `status` | `detected` / `classified` / `retrying` / `verified` / `requires_attention` / `failed`. |
+| `classifiedAs` | `transient` / `provider` / `rate` / `admission` / `data` / `validation` / `auth` / `permanent` / `unknown`. |
+| `safeCause` | The safe next action. |
+| `attempt`, `maxAttempts` | The attempt budget. |
+| `detectedAt`, `updatedAt`, `nextCheckAt` | ISO-8601 timestamps. |
+| `autoRecoverAllowed`, `verified` | Owner-asserted flags. |
+
+There is **no free-text field**. A log line, a file path, a URL, a
+title, a stack trace and a secret are dropped by the reader before they
+can reach the host boundary, and the shared normaliser drops them again
+on the way in. Two tests assert the exact allowed field set, so a field
+added by mistake fails the suite rather than shipping.
+
+### The rules the panel follows
+
+1. **Unknown is displayed as unknown.** An unrecognised phase, class or
+   cause is shown as `unknown`. It is never guessed from a neighbouring
+   field and never read as a success.
+2. **A recovery is only "verified" when its owner said so.** The
+   `verified` flag comes from the owner. A `status` of `verified` without
+   that flag is not treated as proof — the anti-double-publish guard
+   lives on the owner's side.
+3. **Retryable is a property of the class, not of the status.**
+   `transient`, `provider`, `rate` and `admission` may be retried
+   automatically from the last verified artifact. `data`, `validation`,
+   `auth` and `permanent` may not — retrying them repeats the same
+   refusal and burns the attempt budget.
+4. **The panel is read-only.** It starts nothing, retries nothing and
+   writes nothing. It renders what the collector observed.
+5. **One implementation of the normaliser.** The collector's projector
+   and the API's serializer both call `normaliseRecoverySummary` from
+   `packages/shared`, so a value cannot mean one thing inbound and
+   another outbound.
+
+### The contract is drift-guarded
+
+The closed vocabularies exist on both sides — TypeScript in
+`packages/shared/src/recovery.ts` and Python in
+`packages/collector/python/remote_snapshot_readonly.py` — because neither
+side imports the other. A test compares them directly, so a change on
+one side that is not mirrored on the other fails the suite instead of
+silently dropping entries from the dashboard.
 
 ---
 

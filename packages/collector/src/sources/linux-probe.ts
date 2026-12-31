@@ -32,6 +32,8 @@ import { join } from "node:path";
 
 import type { GatewaySummary, ResourceSummary, TokenSummary } from "@openclaw-mc/shared";
 import { LogTailReader } from "../log-tail.js";
+import { readRecoverySummary } from "../recovery-journal.js";
+import type { RecoverySummary } from "@openclaw-mc/shared";
 import { defaultCronDbPath, defaultCronScriptPath, readCronJobs } from "./cron-sqlite.js";
 import {
   defaultUsageAgentsRoot,
@@ -90,6 +92,15 @@ export interface LinuxProbeOptions {
   usageRun?: (bin: string, args: string[], timeoutMs: number) => Promise<string>;
   /** Injectable exec (tests). */
   run?: (bin: string, args: string[], timeoutMs: number) => Promise<string>;
+  /**
+   * Path of the lane recovery journal (JSON lines).
+   *
+   * When unset, the probe reads the journal from the lane's default
+   * location. When the file does not exist the probe reports no
+   * recovery block at all, which is the normal case for a lane that has
+   * never needed a recovery.
+   */
+  recoveryJournalPath?: string;
 }
 
 /** Run a command and return stdout. stderr is discarded on purpose. */
@@ -114,6 +125,27 @@ export function defaultRun(
   });
 }
 
+/**
+ * Default location of the lane recovery journal.
+ *
+ * The journal lives under the agent's workspace state directory, next to
+ * the other native state the collector already reads. Returns null when
+ * the workspace cannot be resolved, so the probe reports no recovery
+ * block instead of guessing a path.
+ */
+export function defaultRecoveryJournalPath(): string | null {
+  const home = homedir();
+  if (!home) return null;
+  return join(
+    home,
+    ".openclaw",
+    "workspace",
+    "state",
+    "recovery",
+    "journal.jsonl",
+  );
+}
+
 export class LinuxProbe implements LocalProbe {
   private readonly logDir: string;
   private readonly bin: string;
@@ -136,6 +168,7 @@ export class LinuxProbe implements LocalProbe {
   private readonly usageMaxModels: number | undefined;
   private readonly usageMaxBytes: number | undefined;
   private readonly usageRun: (b: string, a: string[], t: number) => Promise<string>;
+  private readonly recoveryJournalPath: string | undefined;
   private readonly readers = new Map<string, LogTailReader>();
   private versionCache: string | null | undefined;
   private prevCpu: { idle: number; total: number } | null = null;
@@ -158,6 +191,7 @@ export class LinuxProbe implements LocalProbe {
     };
     this.run = opts.run ?? defaultRun;
     this.usageStateDbPath = opts.usageStateDbPath ?? defaultUsageStateDbPath();
+    this.recoveryJournalPath = opts.recoveryJournalPath;
     this.usageAgentsRoot = opts.usageAgentsRoot ?? defaultUsageAgentsRoot();
     this.usageScriptPath = opts.usageScriptPath ?? defaultUsageScriptPath();
     this.usageMaxModels = opts.usageMaxModels;
@@ -276,6 +310,19 @@ export class LinuxProbe implements LocalProbe {
     } catch {
       return { totalTokens: null, costUsd: null, source: "unavailable", usage: null };
     }
+  }
+
+  /**
+   * Recovery progress for this lane, read from the recovery journal.
+   *
+   * This is a plain bounded file read performed inside the poll the
+   * collector already does. It starts no process, calls no model and
+   * polls nothing extra.
+   */
+  async recovery(): Promise<RecoverySummary | null> {
+    const path = this.recoveryJournalPath ?? defaultRecoveryJournalPath();
+    if (!path) return null;
+    return readRecoverySummary({ path });
   }
 
   async logLines(): Promise<string[]> {

@@ -95,6 +95,7 @@ model Snapshot {
   tool             String?
   jobs             String   @default("[]") // JSON-encoded JobSummary[]
   adhocRuns        String?  // Optional bounded native run receipts, JSON
+  recovery         String?  // Optional bounded recovery progress, JSON
   gateway          String?  // JSON-encoded GatewaySummary
   resources        String?  // JSON-encoded ResourceSummary
   tokens           String?  // JSON-encoded TokenSummary

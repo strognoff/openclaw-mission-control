@@ -69,6 +69,14 @@ export interface LocalProbe {
   tokens(): Promise<TokenSummary | null>;
   /** New log lines since the previous call (already bounded). */
   logLines(): Promise<string[]>;
+  /**
+   * Recovery progress, read from the lane's own recovery journal.
+   *
+   * Optional on purpose: a host with no recovery journal simply has no
+   * recovery block. The read happens inside the poll that already
+   * happens - it is not a second poll, and it never calls a model.
+   */
+  recovery?(): Promise<import("@openclaw-mc/shared").RecoverySummary | null>;
 }
 
 export interface LocalSourceOptions {
@@ -283,12 +291,16 @@ export class LocalSource implements SourceAdapter {
       diskTotalBytes: null,
     };
 
-    const [version, gateway, resources, tokens, logs] = await Promise.all([
+    const [version, gateway, resources, tokens, logs, recovery] = await Promise.all([
       safe(() => this.probe.openclawVersion(), null),
       safe(() => this.probe.gateway(), null),
       safe(() => this.probe.resources(), emptyResources),
       safe(() => this.probe.tokens(), null),
       safe(() => this.probe.logLines(), [] as string[]),
+      safe(
+        async () => (this.probe.recovery ? await this.probe.recovery() : null),
+        null,
+      ),
     ]);
 
     // The cron read is tracked separately: when it fails the snapshot has to
@@ -329,6 +341,7 @@ export class LocalSource implements SourceAdapter {
       tool: null,
       jobs,
       adhocRuns,
+      ...(recovery === null ? {} : { recovery }),
       gateway,
       resources,
       tokens,

@@ -65,6 +65,65 @@ MAX_NAME = 120
 MAX_ERROR = 160
 MAX_FAILING = 10
 
+# Recovery progress (optional, bounded, native-file read).
+# The recovery journal is a JSONL file the bot's OWN recovery code writes.
+# It is read here with the same discipline as everything else: a fixed
+# path discovered from the account's home, a hard byte cap, a hard row
+# cap, a closed vocabulary, and no raw text ever crossing the boundary.
+RECOVERY_MAX_BYTES = 64 * 1024
+RECOVERY_MAX_ROWS = 200
+RECOVERY_MAX_ACTIVE = 20
+RECOVERY_MAX_RECENT = 20
+RECOVERY_MAX_LABEL = 120
+RECOVERY_MAX_KEY = 96
+RECOVERY_MAX_ATTEMPT = 99
+RECOVERY_MAX_MAX_ATTEMPTS = 99
+
+# NOTE: this tuple is the canonical status vocabulary and must stay
+# identical to RECOVERY_STATUSES in packages/shared/src/recovery.ts.
+# "unknown" is deliberately NOT a status: an unrecognised status degrades
+# to "detected", which is where a recovery legitimately starts. The
+# drift test in test/recovery-contract-drift.test.ts enforces this.
+RECOVERY_STATUSES = (
+    "detected",
+    "classified",
+    "retrying",
+    "verified",
+    "requires_attention",
+    "failed",
+)
+RECOVERY_PHASES = (
+    "unknown",
+    "plan",
+    "media",
+    "render",
+    "upload",
+    "publish",
+    "deliver",
+)
+RECOVERY_CLASSES = (
+    "unknown",
+    "transient",
+    "provider",
+    "rate",
+    "admission",
+    "data",
+    "validation",
+    "auth",
+    "permanent",
+)
+RECOVERY_CAUSES = (
+    "unknown",
+    "resume_from_artifact",
+    "retry_same_stage",
+    "await_credentials",
+    "await_input",
+    "await_capacity",
+    "hold_for_review",
+)
+
+_KEY_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+
 SQLITE_TIMEOUT_S = 0.2
 # The verified local readiness port every agent host serves. It is a
 # constant on purpose: discovering it would mean reading the private
@@ -1088,6 +1147,145 @@ def read_adhoc_runs(db_path,now_ms):
         if con is not None:con.close()
 # ADHOC_SHARED_END
 
+# --------------------------------------------------------------------------
+# recovery progress (optional, bounded, native file)
+# --------------------------------------------------------------------------
+
+
+def recovery_journal_path() -> str:
+    """The bot's own recovery journal, discovered from the home directory.
+
+    It is a fixed location on purpose: the reader never takes a path as
+    input, so no UI, config field or remote peer can point it elsewhere.
+    """
+    return os.path.join(home(), ".openclaw", "workspace", "state", "recovery", "journal.jsonl")
+
+
+def _recovery_str(value, limit):
+    """A bounded string, or None. Never a raw log line or a path."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if len(text) > limit:
+        text = text[:limit]
+    return text
+
+
+def _recovery_enum(value, allowed, default="unknown"):
+    """A value from a closed vocabulary. Anything else is 'unknown'.
+
+    An unrecognised value is never guessed from a neighbouring field and
+    never silently upgraded to a success state.
+    """
+    if isinstance(value, str) and value in allowed:
+        return value
+    return default
+
+
+def _recovery_int(value, limit):
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int) and 0 <= value <= limit:
+        return value
+    return 0
+
+
+def _recovery_entry(raw):
+    """Map one journal row onto the bounded dashboard shape.
+
+    Only the fields listed here are carried across. Any other key in the
+    row - a log line, a file path, a URL, a title, a secret - is dropped
+    here and can never reach the dashboard.
+    """
+    if not isinstance(raw, dict):
+        return None
+    key = _recovery_str(raw.get("incidentKey"), RECOVERY_MAX_KEY)
+    if not key or not _KEY_OK.match(key):
+        # A key that is not opaque-safe is not displayed at all.
+        return None
+    entry = {
+        "incidentKey": key,
+        "jobId": _recovery_str(raw.get("jobId"), RECOVERY_MAX_LABEL),
+        "jobLabel": _recovery_str(raw.get("jobLabel"), RECOVERY_MAX_LABEL),
+        "phase": _recovery_enum(raw.get("phase"), RECOVERY_PHASES),
+        "status": _recovery_enum(raw.get("status"), RECOVERY_STATUSES, "detected"),
+        "classifiedAs": _recovery_enum(raw.get("classifiedAs"), RECOVERY_CLASSES),
+        "safeCause": _recovery_enum(raw.get("safeCause"), RECOVERY_CAUSES),
+        "attempt": _recovery_int(raw.get("attempt"), RECOVERY_MAX_ATTEMPT),
+        "maxAttempts": _recovery_int(raw.get("maxAttempts"), RECOVERY_MAX_MAX_ATTEMPTS),
+        "detectedAt": _recovery_str(raw.get("detectedAt"), 40),
+        "updatedAt": _recovery_str(raw.get("updatedAt"), 40),
+        "nextCheckAt": _recovery_str(raw.get("nextCheckAt"), 40),
+        "autoRecoverAllowed": bool(raw.get("autoRecoverAllowed")),
+        "verified": bool(raw.get("verified")),
+    }
+    return entry
+
+
+def read_recovery():
+    """Read the bot's recovery journal. Returns None when there is none.
+
+    This is the same shape as the adhoc-run receipt block: an optional
+    native source that is absent, unreadable or malformed simply yields
+    nothing. It never raises into the snapshot and never disturbs the
+    rest of the envelope.
+    """
+    path = recovery_journal_path()
+    try:
+        if not os.path.exists(path):
+            return None
+        size = os.path.getsize(path)
+        if size <= 0 or size > RECOVERY_MAX_BYTES:
+            # Too large to read within the cap: unavailable, not zero.
+            return None
+        with open(path, "rb") as handle:
+            raw_bytes = handle.read(RECOVERY_MAX_BYTES + 1)
+        if len(raw_bytes) > RECOVERY_MAX_BYTES:
+            return None
+    except (OSError, ValueError):
+        return None
+
+    try:
+        text = raw_bytes.decode("utf-8", "replace")
+    except Exception:
+        return None
+
+    newest = {}
+    order = []
+    rows = 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        rows += 1
+        if rows > RECOVERY_MAX_ROWS:
+            break
+        try:
+            parsed = json.loads(line)
+        except Exception:
+            # A torn final line is skipped, not fatal.
+            continue
+        entry = _recovery_entry(parsed)
+        if entry is None:
+            continue
+        key = entry["incidentKey"]
+        if key not in newest:
+            order.append(key)
+        newest[key] = entry
+
+    if not newest:
+        return None
+
+    # The newest row per incident key is the current state of that
+    # incident; older rows for the same key are history.
+    entries = [newest[key] for key in order]
+    active = entries[:RECOVERY_MAX_ACTIVE]
+    recent = entries[RECOVERY_MAX_ACTIVE:][:RECOVERY_MAX_RECENT]
+    return {"active": active, "recent": recent}
+
+
 def envelope(
     now_ms: int,
     jobs,
@@ -1110,6 +1308,7 @@ def envelope(
         "logs": read_log_summary(),
         "usage": usage,
         "usageError": usage_error,
+        "recovery": read_recovery(),
         "error": error,
     }
 

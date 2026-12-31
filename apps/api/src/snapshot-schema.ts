@@ -11,7 +11,7 @@
  */
 
 import { z } from "zod";
-import { AGENT_STATUSES, normaliseAdhocRuns } from "@openclaw-mc/shared";
+import { AGENT_STATUSES, normaliseAdhocRuns, RECOVERY_STATUSES, RECOVERY_PHASES, RECOVERY_CLASSES, RECOVERY_CAUSES } from "@openclaw-mc/shared";
 
 /** Maximum snapshots accepted in one ingest call. */
 export const MAX_SNAPSHOT_BATCH = 20;
@@ -134,6 +134,28 @@ export const logSummarySchema = z.object({
   fingerprint: z.string().min(1).max(64),
 });
 
+const recoveryProgressSchema = z.object({
+  incidentKey: z.string().min(1).max(96),
+  jobId: z.string().max(128).nullable().optional(),
+  jobLabel: z.string().max(120).nullable().optional(),
+  phase: z.enum(RECOVERY_PHASES as readonly [string, ...string[]]),
+  status: z.enum(RECOVERY_STATUSES as readonly [string, ...string[]]),
+  classifiedAs: z.enum(RECOVERY_CLASSES as readonly [string, ...string[]]),
+  safeCause: z.enum(RECOVERY_CAUSES as readonly [string, ...string[]]),
+  attempt: nullableNumber,
+  maxAttempts: nullableNumber,
+  detectedAt: nullableIso,
+  updatedAt: nullableIso,
+  nextCheckAt: nullableIso,
+  autoRecoverAllowed: z.boolean(),
+  verified: z.boolean(),
+});
+
+const recoverySummarySchema = z.object({
+  active: z.array(recoveryProgressSchema).max(20),
+  recent: z.array(recoveryProgressSchema).max(20),
+});
+
 export const snapshotSchema = z.object({
   agentId: z.string().min(1).max(128),
   name: z.string().min(1).max(120),
@@ -146,6 +168,7 @@ export const snapshotSchema = z.object({
   tool: z.string().max(64).nullable(),
   jobs: z.array(jobSummarySchema).max(200),
   adhocRuns: z.unknown().transform(normaliseAdhocRuns).optional(),
+  recovery: recoverySummarySchema.nullable().optional(),
   gateway: gatewaySummarySchema.nullable(),
   resources: resourceSummarySchema.nullable(),
   tokens: tokenSummarySchema.nullable(),

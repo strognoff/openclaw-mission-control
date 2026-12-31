@@ -16,7 +16,7 @@
  *  - Unknown keys never appear in the output.
  */
 
-import { sanitise, AGENT_STATUSES, normaliseAdhocRuns } from "@openclaw-mc/shared";
+import { sanitise, AGENT_STATUSES, normaliseAdhocRuns, normaliseRecoverySummary } from "@openclaw-mc/shared";
 import type {
   AgentSnapshot,
   GatewaySource,
@@ -333,6 +333,14 @@ export function projectSnapshot(raw: unknown): AgentSnapshot {
     tool: safeString(raw.tool, 64),
     jobs: projectJobs(raw.jobs),
     ...(raw.adhocRuns === undefined ? {} : { adhocRuns: normaliseAdhocRuns(raw.adhocRuns) }),
+    // The recovery block goes through the shared normaliser, which is
+    // the same implementation the API uses when it reads the stored
+    // column. A peer cannot smuggle an extra field through it, and a
+    // recovery entry that cannot be identified is dropped rather than
+    // displayed.
+    ...(raw.recovery === undefined
+      ? {}
+      : { recovery: normaliseRecoverySummary(raw.recovery) }),
     gateway: projectGateway(raw.gateway),
     resources: projectResources(raw.resources),
     tokens: projectTokens(raw.tokens),
