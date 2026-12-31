@@ -24,6 +24,8 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import fcntl
+import stat
 import json
 import os
 import re
@@ -343,24 +345,57 @@ def strict_bool(value: object) -> bool:
     return value is True
 
 
-def append_rows(rows: Iterable[dict], path: str) -> int:
-    """Append rows to the journal, using O_APPEND.
+MAX_JOURNAL_BYTES = 1024 * 1024
 
-    O_APPEND is the safe primitive: a crash mid-write can lose the
-    last line, but it can never truncate the file. (The os.replace
-    trap: writing a temp file and renaming it over the destination
-    REPLACES the destination, which is a total-file-overwrite.)
-    """
-    directory = os.path.dirname(path)
-    if directory:
-        os.makedirs(directory, exist_ok=True)
-    written = 0
-    with open(path, "a", encoding="utf-8") as handle:
-        for row in rows:
-            line = json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n"
-            handle.write(line)
-            written += 1
-    return written
+def _safe_fd(path, write=False):
+    parent=os.path.dirname(os.path.abspath(path))
+    if os.path.realpath(parent)!=parent:
+        raise ValueError("linked journal directory")
+    if write:
+        os.makedirs(parent,mode=0o700,exist_ok=True)
+    if os.path.realpath(parent)!=parent:
+        raise ValueError("linked journal directory")
+    flags=os.O_NONBLOCK|os.O_NOFOLLOW|(os.O_RDWR|os.O_APPEND|os.O_CREAT if write else os.O_RDONLY)
+    fd=os.open(path,flags,0o600)
+    st=os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_size>MAX_JOURNAL_BYTES:
+        os.close(fd)
+        raise ValueError("unsafe or oversized journal")
+    return fd
+
+def _read_fd(fd):
+    os.lseek(fd,0,os.SEEK_SET)
+    chunks=[];total=0
+    while True:
+        chunk=os.read(fd,65536)
+        if not chunk:break
+        total+=len(chunk)
+        if total>MAX_JOURNAL_BYTES:raise ValueError("oversized journal")
+        chunks.append(chunk)
+    rows=[]
+    for line in b"".join(chunks).splitlines():
+        if len(line)>4096:continue
+        try: row=json.loads(line)
+        except (ValueError,UnicodeError):continue
+        if isinstance(row,dict):rows.append(row)
+    return rows
+
+def _append_fd(fd,row):
+    payload=(json.dumps(row,sort_keys=True,separators=(",",":"))+"\n").encode()
+    if os.fstat(fd).st_size+len(payload)>MAX_JOURNAL_BYTES:
+        raise ValueError("journal full")
+    if os.write(fd,payload)!=len(payload):raise OSError("short journal write")
+    os.fsync(fd)
+
+def append_rows(rows: Iterable[dict], path: str) -> int:
+    fd=_safe_fd(path,True)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        count=0
+        for row in rows:_append_fd(fd,row);count+=1
+        return count
+    finally:
+        os.close(fd)
 
 
 # ---------------------------------------------------------------------------
@@ -457,25 +492,10 @@ def classified_is_retryable(classified_as: str) -> bool:
     return classified_as in ("transient", "provider", "rate", "admission")
 
 def read_journal(path: str) -> List[dict]:
-    """Read the journal rows, skipping anything malformed."""
-    rows: List[dict] = []
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    parsed = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(parsed, dict):
-                    rows.append(parsed)
-    except FileNotFoundError:
-        return []
-    except OSError:
-        return []
-    return rows
+    try:fd=_safe_fd(path)
+    except FileNotFoundError:return []
+    try:return _read_fd(fd)
+    finally:os.close(fd)
 
 
 def latest_by_key(rows: Iterable[dict]) -> dict:
@@ -497,148 +517,79 @@ def latest_by_key(rows: Iterable[dict]) -> dict:
 
 
 def report_outcome(
-    lane: Lane,
-    *,
-    status: str,
-    stage: Optional[str],
-    run_id: Optional[str],
-    detected_at: Optional[str],
-    summary: str,
-    path: str,
-    dry_run: bool = False,
+    lane: Lane, *, status: str, stage: Optional[str], run_id: Optional[str],
+    detected_at: Optional[str], summary: str, path: str, dry_run: bool=False,
+    verified: bool=False,
 ) -> dict:
-    """Report ONE native run outcome into the recovery journal.
+    """One native occurrence, not one failure signature or calendar day.
 
-    This is the integration point for a lane's own runner: the runner
-    already knows, from its own durable stage artifacts, which stage
-    failed and whether the run then completed. That outcome is reported
-    here instead of being re-derived from a log.
-
-    The writer REPORTS. It never starts, restarts, publishes or sends
-    anything: a reported outcome can only move a row between the
-    contract's statuses. Recovery itself is the lane's job.
-
-    A successful outcome is not an incident: it may only close an
-    incident that already exists for the same day.
+    Only a caller holding the native successful completion proof may pass
+    verified=True. A normal success never creates an incident. Repeated
+    terminal receipts are observations, not new recovery attempts.
     """
     if lane.job_id not in ALLOWED_JOB_IDS:
-        return {"ok": False, "reason": "job_not_allowed"}
-
-    stamp = strict_utc(detected_at) or utc_now()
-    summary_text = summary if isinstance(summary, str) else ""
-    current = latest_by_key(read_journal(path))
-
-    phase = enum(stage or lane.phase, PHASES, "unknown")
-    classification = classify(summary_text, phase=phase)
-    classified_as = enum(classification.classified_as, CLASSES, "unknown")
-    safe_cause = enum(classification.safe_cause, CAUSES, "unknown")
-
-    # ---- a successful run is not an incident --------------------
-    if status == "success":
-        # The run is itself the evidence of completion, so the key is
-        # derived from the lane and the DAY, never from raw output.
-        key = opaque_key(lane.job_id, "completed", stamp[:10])
-        row = {
-            "incidentKey": key,
-            "jobId": lane.job_id,
-            "phase": phase,
-            "status": "verified",
-            "classifiedAs": classified_as,
-            "safeCause": "resume_from_artifact",
-            "attempt": 0,
-            "maxAttempts": DEFAULT_MAX_ATTEMPTS,
-            "detectedAt": stamp,
-            "updatedAt": stamp,
-            "nextCheckAt": None,
-            "autoRecoverAllowed": False,
-            "verified": True,
-        }
-        prior = current.get(key)
-        if prior is not None and prior.get("status") == "verified":
-            return {"ok": True, "written": 0, "incidentKey": key,
-                    "reason": "already_verified"}
-        if dry_run:
-            return {"ok": True, "written": 0, "incidentKey": key,
-                    "reason": "dry_run"}
-        written = append_rows([row], path)
-        return {"ok": True, "written": written, "incidentKey": key,
-                "reason": "verified"}
-
-    # ---- a skip is a decision, not a failure --------------------
-    if status in SKIP_STATUSES:
-        # The lane did not deliver because there was nothing eligible
-        # to deliver. That must never become an incident.
-        return {"ok": True, "written": 0, "reason": "not_a_failure"}
-
-    # ---- a failed run becomes an incident -----------------------
-    if not receipt_failed(summary_text):
-        # A non-failure outcome that is not success is NOT an incident
-        # and must not be written.
-        return {"ok": True, "written": 0, "reason": "not_a_failure"}
-
-    signature = classification.matched or ""
-    key = opaque_key(lane.job_id, phase, signature or "failed")
-    prior = current.get(key)
-    attempt = 0
-    if prior is not None:
-        try:
-            attempt = int(prior.get("attempt") or 0)
-        except (TypeError, ValueError):
-            attempt = 0
-    max_attempts = DEFAULT_MAX_ATTEMPTS
-    if prior is not None and isinstance(prior.get("maxAttempts"), int):
-        max_attempts = max(1, min(int(prior["maxAttempts"]), MAX_ATTEMPT))
-    if prior is not None:
-        # A further failure of the same signature IS another attempt:
-        # the counter must advance so the bounded-attempts rule fires.
-        attempt = attempt + 1
-    attempt = max(0, min(attempt, MAX_ATTEMPT))
-    if attempt >= max_attempts:
-        attempt = max_attempts
-
-    retryable = classified_is_retryable(classified_as)
-    row = {
-        "incidentKey": key,
-        "jobId": lane.job_id,
-        "phase": phase,
-        "status": "retrying" if retryable else "requires_attention",
-        "classifiedAs": classified_as,
-        "safeCause": safe_cause,
-        "attempt": attempt,
-        "maxAttempts": max_attempts,
-        "detectedAt": (strict_utc(prior.get("detectedAt")) or stamp) if prior else stamp,
-        "updatedAt": stamp,
-        "nextCheckAt": None,
-        "autoRecoverAllowed": retryable,
-        "verified": False,
-    }
-
-    if prior is not None and prior.get("status") == "verified":
-        # A terminal verified incident is never re-opened by a later
-        # failure of the same signature.
-        return {"ok": True, "written": 0, "incidentKey": key,
-                "reason": "already_verified"}
-
-    same_status = prior is not None and str(prior.get("status")) == row["status"]
-    attempt_advanced = False
-    if same_status:
-        try:
-            attempt_advanced = row["attempt"] > int(prior.get("attempt") or 0)
-        except (TypeError, ValueError):
-            attempt_advanced = False
-    if (
-        prior is not None
-        and not attempt_advanced
-        and not may_transition(str(prior.get("status")), row["status"])
-    ):
-        return {"ok": True, "written": 0, "incidentKey": key,
-                "reason": "transition_not_allowed"}
-
+        return {"ok":False,"reason":"job_not_allowed"}
+    stamp=strict_utc(detected_at)
+    if not stamp or not isinstance(run_id,str) or not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,160}",run_id):
+        return {"ok":False,"written":0,"reason":"missing_occurrence_or_timestamp"}
+    if status in SKIP_STATUSES or status=="awaiting_visual_review":
+        return {"ok":True,"written":0,"reason":"not_a_failure"}
+    if status=="success" and verified is not True:
+        return {"ok":True,"written":0,"reason":"completion_not_verified"}
+    summary_text=summary if isinstance(summary,str) else ""
+    if status!="success" and status not in {"failed","acceptance_failed","publication_failed"}:
+        return {"ok":True,"written":0,"reason":"not_a_failure"}
+    key=opaque_key("native-occurrence-v2",lane.job_id,run_id)
+    # A successful run with no journal must not create a blank journal.
+    if status=="success" and not os.path.lexists(path):
+        return {"ok":True,"written":0,"reason":"no_matching_incident"}
     if dry_run:
-        return {"ok": True, "written": 0, "incidentKey": key, "reason": "dry_run"}
-    written = append_rows([row], path)
-    return {"ok": True, "written": written, "incidentKey": key,
-            "reason": "recorded"}
+        return {"ok":True,"written":0,"incidentKey":key,"reason":"dry_run"}
+    try:
+        fd=_safe_fd(path,True)
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            prior=latest_by_key(_read_fd(fd)).get(key)
+            if prior:
+                old_stamp=parse_utc(prior.get("updatedAt"))
+                old_detect=parse_utc(prior.get("detectedAt"))
+                fields={"incidentKey","jobId","phase","status","classifiedAs","safeCause","attempt",
+                        "maxAttempts","detectedAt","updatedAt","nextCheckAt","autoRecoverAllowed","verified"}
+                if (set(prior)!=fields or not old_stamp or not old_detect or old_stamp<old_detect
+                    or prior.get("jobId")!=lane.job_id or prior.get("phase") not in PHASES
+                    or prior.get("classifiedAs") not in CLASSES or prior.get("safeCause") not in CAUSES
+                    or type(prior.get("attempt")) is not int or type(prior.get("maxAttempts")) is not int
+                    or not 0<=prior["attempt"]<=prior["maxAttempts"]<=MAX_ATTEMPT
+                    or type(prior.get("verified")) is not bool or type(prior.get("autoRecoverAllowed")) is not bool):
+                    return {"ok":False,"written":0,"reason":"invalid_prior_incident"}
+                if prior.get("verified") is True or prior.get("status")=="verified":
+                    return {"ok":True,"written":0,"reason":"already_verified"}
+                if parse_utc(stamp)<=old_stamp:
+                    return {"ok":True,"written":0,"reason":"stale_or_duplicate_receipt"}
+                if status!="success":
+                    # A second failure report is not evidence of an actual retry.
+                    return {"ok":True,"written":0,"reason":"incident_already_observed"}
+            if status=="success":
+                if not prior or prior.get("status") not in {"detected","classified","retrying","requires_attention","failed"}:
+                    return {"ok":True,"written":0,"reason":"no_matching_incident"}
+                # Preserve occurrence identity, original phase and detection instant.
+                row=dict(prior,status="verified",safeCause="resume_from_artifact",
+                         updatedAt=stamp,nextCheckAt=None,autoRecoverAllowed=False,verified=True)
+            else:
+                phase=enum(stage or lane.phase,PHASES,"unknown")
+                classification=classify(summary_text,phase=phase)
+                classified_as=enum(classification.classified_as,CLASSES,"unknown")
+                retryable=classified_is_retryable(classified_as)
+                row={"incidentKey":key,"jobId":lane.job_id,"phase":phase,
+                     "status":"requires_attention",
+                     "classifiedAs":classified_as,"safeCause":enum(classification.safe_cause,CAUSES,"unknown"),
+                     "attempt":0,"maxAttempts":DEFAULT_MAX_ATTEMPTS,"detectedAt":stamp,"updatedAt":stamp,
+                     "nextCheckAt":None,"autoRecoverAllowed":retryable,"verified":False}
+            _append_fd(fd,row)
+            return {"ok":True,"written":1,"incidentKey":key,"reason":row["status"]}
+        finally:os.close(fd)
+    except (OSError,ValueError,TypeError):
+        return {"ok":False,"written":0,"reason":"unsafe_busy_or_invalid_journal"}
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

@@ -48,7 +48,7 @@ class ReportOutcomeTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual(row["jobId"], "df-pm")
-        self.assertEqual(row["status"], "retrying")
+        self.assertEqual(row["status"], "requires_attention")
         self.assertTrue(row["autoRecoverAllowed"])
         self.assertFalse(row["verified"])
 
@@ -72,10 +72,20 @@ class ReportOutcomeTests(unittest.TestCase):
             detected_at="2026-12-31T12:05:00Z",
             summary="DF PM orchestrator: success run_id=x video_id=y",
             path=self.journal)
-        row = self.rows()[0]
-        self.assertEqual(row["status"], "verified")
-        self.assertTrue(row["verified"])
-        self.assertFalse(row["autoRecoverAllowed"])
+        self.assertEqual(self.rows(), [])
+
+    def test_explicit_public_verification_closes_same_occurrence_only(self):
+        run="run_20261231T120000Z-abcdef"
+        w.report_outcome(self.lane,status="failed",stage="media",run_id=run,detected_at="2026-12-31T12:05:00Z",summary="render failed",path=self.journal)
+        self.assertEqual(w.report_outcome(self.lane,status="success",stage="publish",run_id="other",detected_at="2026-12-31T13:00:00Z",summary="",path=self.journal,verified=True)["written"],0)
+        self.assertEqual(w.report_outcome(self.lane,status="success",stage="publish",run_id=run,detected_at="2026-12-31T13:00:00Z",summary="",path=self.journal)["written"],0)
+        self.assertEqual(w.report_outcome(self.lane,status="success",stage="publish",run_id=run,detected_at="2026-12-31T13:00:00Z",summary="",path=self.journal,verified=True)["written"],1)
+        first,last=self.rows()
+        self.assertEqual(first["incidentKey"],last["incidentKey"])
+        self.assertEqual(first["detectedAt"],last["detectedAt"])
+        self.assertEqual(last["phase"],"media")
+        self.assertTrue(last["verified"])
+        self.assertEqual(w.report_outcome(self.lane,status="success",stage="publish",run_id=run,detected_at="2026-12-31T13:01:00Z",summary="",path=self.journal,verified=True)["written"],0)
 
     def test_skip_is_not_an_incident(self):
         res = w.report_outcome(
@@ -111,29 +121,34 @@ class ReportOutcomeTests(unittest.TestCase):
             detected_at="2026-12-31T14:05:00Z",
             summary="render failed: LlmIdleTimeoutError (elapsedMs=59994)",
             path=self.journal)
-        self.assertEqual(res["written"], 0)
-        self.assertEqual(res["reason"], "already_verified")
+        self.assertEqual(res["written"], 1)
+        self.assertNotEqual(res["incidentKey"],key)
         latest = w.latest_by_key(self.rows())[key]
         self.assertEqual(latest["status"], "verified")
 
-    def test_attempt_counter_advances_and_is_bounded(self):
-        summary = "render failed: LlmIdleTimeoutError (elapsedMs=59994)"
-        for expect in (0, 1, 2, 3):
-            w.report_outcome(
-                self.lane, status="failed", stage="media",
-                run_id="run_20261231T120000Z-abcdef",
-                detected_at="2026-12-31T12:05:00Z",
-                summary=summary, path=self.journal)
-            row = list(w.latest_by_key(self.rows()).values())[0]
-            self.assertEqual(row["attempt"], expect)
-        w.report_outcome(
-            self.lane, status="failed", stage="media",
-            run_id="run_20261231T120000Z-abcdef",
-            detected_at="2026-12-31T12:05:00Z",
-            summary=summary, path=self.journal)
-        row = list(w.latest_by_key(self.rows()).values())[0]
-        self.assertEqual(row["attempt"], 3)
-        self.assertEqual(row["maxAttempts"], 3)
+    def test_repeated_failure_observation_does_not_invent_retry(self):
+        for stamp in ("2026-12-31T12:05:00Z","2026-12-31T12:05:00Z","2026-12-31T12:06:00Z"):
+            w.report_outcome(self.lane,status="failed",stage="media",run_id="run_a",detected_at=stamp,summary="render failed: LlmIdleTimeoutError",path=self.journal)
+        self.assertEqual(len(self.rows()),1)
+        self.assertEqual(self.rows()[0]["attempt"],0)
+        self.assertEqual(self.rows()[0]["status"],"requires_attention")
+
+    def test_missing_timestamp_or_occurrence_refused(self):
+        for run,stamp in ((None,"2026-12-31T12:05:00Z"),("run_a",None),("run_a","not-a-date")):
+            result=w.report_outcome(self.lane,status="failed",stage="media",run_id=run,detected_at=stamp,summary="failed",path=self.journal)
+            self.assertFalse(result["ok"])
+        self.assertFalse(os.path.exists(self.journal))
+
+    def test_fifo_and_symlink_refused_without_blocking(self):
+        os.mkfifo(self.journal)
+        args=dict(status="failed",stage="media",run_id="run_a",detected_at="2026-12-31T12:05:00Z",summary="failed",path=self.journal)
+        self.assertFalse(w.report_outcome(self.lane,**args)["ok"])
+        os.unlink(self.journal)
+        target=self.journal+".target"
+        pathlib.Path(target).write_text("preserve")
+        os.symlink(target,self.journal)
+        self.assertFalse(w.report_outcome(self.lane,**args)["ok"])
+        self.assertEqual(pathlib.Path(target).read_text(),"preserve")
 
     def test_dry_run_writes_nothing(self):
         res = w.report_outcome(

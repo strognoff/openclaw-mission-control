@@ -299,10 +299,7 @@ Rules a caller must follow:
 
 ### Idempotency
 
-The writer is idempotent: reporting the same outcome twice writes nothing
-new. A repeated failure of the same signature advances the attempt counter
-instead of opening a second incident, and a terminal incident is never
-re-opened.
+The native writer keys each occurrence by a digest of the allowlisted lane and real native episode/slot/run ID, never by failure signature. Missing occurrence or UTC timestamps fail closed. Repeated failure receipts do not invent retry attempts. An observed terminal failure is requires_attention until a real native retry is instrumented. Ordinary success writes nothing; only an explicitly verified native public/completion readback can close a previously recorded identical occurrence. Original detection time and phase are retained. Journals are bounded regular files, no symlinks/FIFOs, with a nonblocking exclusive append lock.
 
 ### It reports, it never acts
 

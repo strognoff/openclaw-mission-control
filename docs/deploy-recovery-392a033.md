@@ -123,50 +123,21 @@ lives in the Mission Control repository:
 
     packages/collector/python/recovery_writer.py
 
-It must be present on the bot host, because the lane's own runner imports it
-so the writer and the reader can never drift apart. Two supported layouts:
+Install the exact checked-out common module as the workspace writer
+`~/.openclaw/workspace/scripts/quinn_recovery_writer.py` (atomic, owner-only).
+The old history-reconciliation writer is archived; it must not be invoked or
+re-infer an incident from old logs. The original pre-v2 journal is retained
+as an excluded local archive because old keys can collide across episodes.
 
-- the Mission Control repository is checked out on the bot host (the writer
-  finds it via `MC_REPO`, defaulting to
-  `~/.openclaw/workspace/.orion-worktrees/mc-recovery-20261231`), or
-- a local copy of the contract code sits beside the workspace writer
-  (`scripts/df_recovery_classify.py` is the fallback).
+The Dark Brief PM orchestrator imports this exact module and calls it at the
+terminal receipt, binding the native date, slot and run ID. Only the native
+public_verified result from the authenticated release gate may pass verified=True.
+Ordinary success, private upload, dry run, and semantic skips emit no new
+incident. A repeated receipt does not generate a retry. There are no new cron
+jobs, polls or model calls. Other lanes without integrated native hook remain
+unknown rather than being inferred from activity.
 
-Verify the writer is importable and does NOT pollute `sys.path` (it runs inside
-another lane's process, and a polluted `sys.path` shadows lane modules with
-stale copies):
-
-    python3 - <<'EOF'
-    import importlib.util, sys
-    before = list(sys.path)
-    spec = importlib.util.spec_from_file_location(
-        'w', '/home/cechinel/.openclaw/workspace/scripts/quinn_recovery_writer.py')
-    m = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = m
-    spec.loader.exec_module(m)
-    print('added to sys.path:', [p for p in sys.path if p not in before])
-    print('classifier:', m.classifier.__file__)
-    EOF
-
-Expected: `added to sys.path: []` and the classifier resolving to the Mission
-Control contract code.
-
-The Dark Brief PM orchestrator is the reference integration and is already
-live in `darkbrief-channel` at `da81524`:
-
-    darkbrief-channel/scripts/df_pm_orchestrator.py
-
-It reports the outcome immediately before it prints its final JSON, so stdout's
-last line is still the JSON the scheduler parses. A failure to report never
-changes the run's exit code.
-
-**Do not** run the writer manually to populate the panel. The rows must come
-from real runs. The journal is append-only; the writer is idempotent, so
-re-running it over the same receipts writes nothing new.
-
-To see what the writer would do without writing anything:
-
-    python3 scripts/quinn_recovery_writer.py --dry-run
+Validate using isolated test journals, never by populating the real dashboard.
 
 ## Step 6 — rollback (if needed)
 
