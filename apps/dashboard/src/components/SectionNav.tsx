@@ -45,6 +45,23 @@ function prefersReducedMotion(): boolean {
 }
 
 /**
+ * The offset a section reached through an anchor lands at.
+ *
+ * `scroll-padding-top` on the root element is the single rule that decides
+ * where an anchor, a fragment navigation and `scrollIntoView()` put the
+ * target, so it is also the right yardstick for "which section is being
+ * read". Zero when the browser does not report it.
+ */
+function readScrollPaddingTop(): number {
+  if (typeof window === "undefined" || !document.documentElement) return 0;
+  const raw = window
+    .getComputedStyle(document.documentElement)
+    .scrollPaddingTop;
+  const value = Number.parseFloat(raw);
+  return Number.isFinite(value) ? value : 0;
+}
+
+/**
  * Open a collapsed disclosure.
  *
  * The token and cost panel and the agent office panel are `<details>`
@@ -82,18 +99,21 @@ export function SectionNav({ sections }: { sections: DashboardSection[] }) {
   /**
    * Which section is being read.
    *
-   * The line is just below the sticky bar. The section that owns it is
-   * the last one whose top has passed the line, or — when nothing has
-   * passed it yet — the first section on the page. The very bottom of the
-   * document belongs to the last section, so the last link is reachable
-   * even when the final section is short.
+   * The line is the top of the reading area: the sticky bar ends at
+   * `navTop + navHeight`, and a section reached through an anchor lands
+   * `scroll-padding-top` below the top of the window. The line therefore
+   * has to sit at the LARGER of the two, otherwise a section that was
+   * just followed stays below the line and the previous section keeps
+   * the mark — visible on the live page, where the last section lands
+   * exactly on the anchor offset.
    */
   const computeActive = useCallback(() => {
     const nav = navRef.current;
     const navRect = nav?.getBoundingClientRect();
     const navHeight = nav?.offsetHeight ?? 0;
     const navTop = navRect?.top ?? 0;
-    const line = navTop + navHeight + 12;
+    const scrollPadding = readScrollPaddingTop();
+    const line = navTop + Math.max(navHeight + 12, scrollPadding);
 
     let bestId = "";
     let bestTop = Number.NEGATIVE_INFINITY;
@@ -101,7 +121,8 @@ export function SectionNav({ sections }: { sections: DashboardSection[] }) {
       const element = document.getElementById(section.id);
       if (!element) continue;
       const top = element.getBoundingClientRect().top;
-      if (top <= line && top > bestTop) {
+      // A section that sits exactly ON the line has been reached.
+      if (top <= line + 2 && top > bestTop) {
         bestTop = top;
         bestId = section.id;
       }

@@ -239,6 +239,66 @@ for (const width of [1440, 1920]) {
       await expect(overview).toHaveAttribute("aria-current", "true");
     });
 
+    test("marks a section that lands exactly on the anchor offset", async ({
+      page,
+    }) => {
+      // Reproduces the live page: a section reached through an anchor lands
+      // `scroll-padding-top` below the top of the window. That offset is
+      // BELOW the bottom of the sticky bar, so a reading line placed just
+      // under the bar would keep the mark on the PREVIOUS section while the
+      // new one is on screen.
+      //
+      // Extra room at the bottom of the page keeps every target reachable
+      // at that offset, so the case is not replaced by the "the very bottom
+      // of the document belongs to the last section" rule.
+      await page.addStyleTag({
+        content: "body { padding-bottom: 3000px; }",
+      });
+
+      for (const id of ["mc-fleet", "mc-agents", "mc-live-activity"]) {
+        await page.evaluate((sectionId) => {
+          const element = document.getElementById(sectionId);
+          if (!element) throw new Error(`missing section ${sectionId}`);
+          const padding = Number.parseFloat(
+            window.getComputedStyle(document.documentElement).scrollPaddingTop,
+          );
+          const top = element.getBoundingClientRect().top + window.scrollY;
+          window.scrollTo({
+            top: Math.max(0, top - padding),
+            behavior: "instant",
+          });
+        }, id);
+        await scrollSettled(page);
+
+        const state = await page.evaluate((sectionId) => {
+          const element = document.getElementById(sectionId);
+          const nav = document.querySelector('[data-testid="section-nav"]');
+          const marked = Array.from(
+            document.querySelectorAll<HTMLElement>(
+              "[data-testid^='section-nav-link-']",
+            ),
+          )
+            .filter((el) => el.getAttribute("aria-current") === "true")
+            .map((el) => el.getAttribute("data-testid"))
+            .join(",");
+          return {
+            marked,
+            targetTop: element?.getBoundingClientRect().top ?? 0,
+            navBottom: (nav?.getBoundingClientRect().bottom ?? 0) + 12,
+            atBottom:
+              window.scrollY + window.innerHeight >=
+              document.documentElement.scrollHeight - 2,
+          };
+        }, id);
+
+        // The section is on screen, just under the bar, and the page is not
+        // at the bottom — so it is the section being read.
+        expect(state.atBottom).toBe(false);
+        expect(state.targetTop).toBeGreaterThan(state.navBottom - 40);
+        expect(state.marked).toBe(`section-nav-link-${id}`);
+      }
+    });
+
     test("opens the collapsed sections it links to", async ({ page }) => {
       const tokenCost = page.locator("#mc-token-cost");
       await expect(tokenCost).not.toHaveAttribute("open", /.*/);
