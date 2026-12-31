@@ -196,11 +196,26 @@ All against a **local verification stack** (fresh throwaway SQLite DB on port
 - Test counts: shared 34, collector 132, dashboard 127, api 47 — all passing.
 - The API read-back returned the newest journal row per incident key
   (requires_attention, not the earlier classified row).
-- Current counts on `8e75938`: shared + collector + dashboard **249 passing**,
-  the contract writer's own suite **11 passing**, and the schema-doc drift
-  check **OK** (19 job ids on both sides). The API suite (47) needs a local
-  Postgres and fails identically on the pristine tree, so it is an
-  environment gap, not a regression — see the note in the report.
+- Current counts on `a4a09af`: shared **71 passing**, collector **178 passing**,
+  dashboard **127 passing**, api **51 passing**, the contract writer's own
+  suite **11 passing**, and the schema-doc drift check **OK** (19 job ids on
+  both sides).
+- The API package uses **SQLite**, not Postgres (the datasource provider is
+  `sqlite`, and `MC_DATABASE_URL` is `file:./prisma/dev.db`), and the api
+  suite **passes**. Run it from `apps/api` — the `prisma db push` inside the
+  test uses `cwd: process.cwd()`, so running vitest from the repository root
+  fails with 'Could not find Prisma Schema' for every package at once. Run
+  each package from its own directory.
+- The API recovery persistence path is now covered by its own tests (the 4
+  added in `a4a09af`), because no api test previously ever sent a snapshot
+  containing a `recovery` field. They go through the real HTTP entry point:
+  a recovery block is stored in the `recovery` column and read back
+  normalised; a non-digest incident key is refused **on read** (the whole
+  entry is dropped and the summary is null, because 'nothing to report' and
+  'something we could not read' are deliberately the same answer); a
+  stringly-typed `verified` flag is refused at ingest (HTTP 400, nothing
+  stored); and a snapshot that says nothing about recovery leaves the column
+  null.
 - The native writer's end-to-end behaviour was proven against the real
   journal path: a real failure produced one row with the closed vocabularies
   (`phase: media`, `classifiedAs: validation`, `safeCause: hold_for_review`,
