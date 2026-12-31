@@ -336,7 +336,10 @@ Behaviour:
   the focus back on the button.
 - **Active section** — the link of the section being read is marked with
   `aria-current="true"` and is highlighted; the mark follows the reader
-  as the page scrolls.
+  as the page scrolls. The reading line sits at the top of the reading
+  area — the larger of the bottom of the bar and the `scroll-padding-top`
+  offset that decides where an anchor lands — so a section that has just
+  been followed is the one that is marked.
 - **Collapsed sections** — following a link to a section that starts closed
   (token & cost, agent office) opens it, because an anchor into a closed
   disclosure would land on an empty box.
