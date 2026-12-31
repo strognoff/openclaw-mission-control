@@ -315,10 +315,27 @@ rule. A script (`scripts/check-recovery-schema-doc.py`) verifies it
 against the code.
 
 **A dashboard with no actual writer is not finished.** Quinn's own
-writer is `scripts/quinn_recovery_writer.py`: it reads the real run
-receipts the scheduler already keeps, classifies each failure, and
-appends contract-conformant rows. It is idempotent, and it reports —
-it never starts, restarts, publishes or sends anything.
+writer is `scripts/quinn_recovery_writer.py`. It is called BY a lane's
+own runner, at the point where that runner already knows its durable
+stage-specific outcome — so it rides the existing entry point, with no
+new scheduler job, no extra polling, no model call and no new route.
+It classifies the failure and appends a contract-conformant row with
+`open(path, "a")` (O_APPEND). It is idempotent, and it reports — it
+never starts, restarts, publishes or sends anything.
+
+The Dark Brief PM orchestrator is the reference integration
+(`darkbrief-channel/scripts/df_pm_orchestrator.py`): it reports the
+outcome immediately before it prints its final JSON, so stdout's last
+line is still the JSON the scheduler parses, and a failure to report
+never changes the run's exit code.
+
+The contract code itself — the classifier, the closed vocabularies and
+the reporting API — lives in this repository at
+`packages/collector/python/recovery_writer.py`, so the writer and the
+reader can never drift apart. A peer bot implements the same contract
+described in `docs/recovery-schema.md`; the exact journal path, the
+allowlisted job ids, the vocabularies, the strict field types and the
+append-only write rule are all specified there.
 
 ---
 

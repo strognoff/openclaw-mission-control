@@ -244,15 +244,71 @@ The allowlist is guarded the same way.
 
 ## 10. Reference implementation
 
-Quinn's writer is the reference:
+The reference contract code lives in the Mission Control repository, so the
+writer and the reader can never drift apart:
+
+    packages/collector/python/recovery_writer.py    # the contract code
+
+It exposes the classifier, the closed vocabularies and the reporting API.
+Quinn's workspace writer imports it:
 
     scripts/quinn_recovery_writer.py --dry-run     # print, touch nothing
     scripts/quinn_recovery_writer.py --write       # append to the journal
 
-It observes real run receipts (the scheduler's own history for Quinn's
-lanes), classifies each failure, and writes a contract-conformant row. It is
-idempotent: re-running it over the same receipts writes nothing new. It
-never starts, restarts, publishes or sends anything.
+### The reporting API a lane calls
+
+The writer is called BY the lane's own runner, at the point where the
+runner already knows its durable stage-specific outcome. This is what
+"rides the existing entry point" means: no new scheduler job, no extra
+poll, no model call, no new route and no new SSE channel.
+
+    from quinn_recovery_writer import report_outcome
+
+    report_outcome(
+        lane,                       # a Lane from LANES (allowlisted id)
+        status="failed",            # the runner's own outcome
+        stage="media",              # the stage that failed
+        run_id=run_id,               # the runner's run id, for traceability
+        detected_at=iso_utc_now(),   # strict UTC ISO-8601
+        summary=summary,             # BOUNDED text; never a raw log
+        path=journal_path,           # or None for the canonical path
+    )
+
+The writer then classifies the failure, writes the row with the contract's
+opaque incident key, and appends it with `open(path, "a")` (O_APPEND).
+
+Rules a caller must follow:
+
+- **Call it from the lane's own run/recovery entry point**, never from a new
+  poll or a new scheduler job.
+- **Never trigger a retry from an old summary.** The call reports what the
+  run just did; it does not decide to re-run anything.
+- **A dry run is a preflight, not a production attempt**, and must not
+  report anything. The Dark Brief orchestrator refuses to report when the
+  run was a dry run.
+- **A failure to report must not change the run's exit code.** The call is
+  best-effort by construction: every exception is swallowed.
+- **The summary is bounded and carries no raw log.** The classifier only
+  matches known phrases, and the incident key it derives is an opaque
+  digest, so failure text never reaches the board.
+- **Resolve the journal path correctly.** The canonical path is
+  `~/.openclaw/workspace/state/recovery/journal.jsonl`, which is the
+  OpenClaw workspace root and NOT the lane's own repository root. A test
+  run must redirect that path, so it can never write into the production
+  journal and never invent an incident on the live board.
+
+### Idempotency
+
+The writer is idempotent: reporting the same outcome twice writes nothing
+new. A repeated failure of the same signature advances the attempt counter
+instead of opening a second incident, and a terminal incident is never
+re-opened.
+
+### It reports, it never acts
+
+The writer never starts, restarts, publishes or sends anything. It does not
+read a stale journal row and act on it. It does not re-run a pipeline. The
+board is a report, not a trigger.
 
 ## 11. Open items for Orion
 
