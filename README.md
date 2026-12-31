@@ -216,7 +216,17 @@ recovery block, and a malformed row is skipped rather than breaking the
 snapshot.
 
 The reader keeps the **newest row per incident key**, so an incident's
-current state is what is shown and older rows are history.
+current state is what is shown and older rows are history. When neither
+row carries a usable timestamp the tie is broken by read order, because
+the journal is append-only and the later line is the newer observation.
+
+**The file is read inside a hard boundary.** The reader opens the path
+with `O_NOFOLLOW` and confirms via `fstat` that the handle refers to
+a regular file, so a symlink, a fifo, a socket, a device or a directory
+is refused rather than read. Only the tail of the file is parsed, the
+read is capped (256 KiB / 500 rows locally, 64 KiB / 200 rows remotely),
+and the row cap is enforced while walking **backward**, so the newest
+rows are the ones that survive the cap.
 
 ### What may leave the host
 
@@ -224,21 +234,41 @@ A recovery entry carries exactly these fields and nothing else:
 
 | Field | Meaning |
 |---|---|
-| `incidentKey` | Opaque identity. It identifies, it never describes. |
-| `jobId`, `jobLabel` | Bounded human label for the job. |
+| `incidentKey` | Opaque identity, shaped `inc_<16 hex>`. It identifies, it never describes. |
+| `jobId` | An allowlisted lane id. **The label is looked up, never written.** |
 | `phase` | The pipeline stage the work is at. |
 | `status` | `detected` / `classified` / `retrying` / `verified` / `requires_attention` / `failed`. |
 | `classifiedAs` | `transient` / `provider` / `rate` / `admission` / `data` / `validation` / `auth` / `permanent` / `unknown`. |
 | `safeCause` | The safe next action. |
 | `attempt`, `maxAttempts` | The attempt budget. |
-| `detectedAt`, `updatedAt`, `nextCheckAt` | ISO-8601 timestamps. |
-| `autoRecoverAllowed`, `verified` | Owner-asserted flags. |
+| `detectedAt`, `updatedAt`, `nextCheckAt` | Strict UTC ISO-8601 timestamps. |
+| `autoRecoverAllowed`, `verified` | Real booleans, owner-asserted. |
 
 There is **no free-text field**. A log line, a file path, a URL, a
 title, a stack trace and a secret are dropped by the reader before they
 can reach the host boundary, and the shared normaliser drops them again
 on the way in. Two tests assert the exact allowed field set, so a field
 added by mistake fails the suite rather than shipping.
+
+Three properties are enforced strictly rather than leniently, because
+each of them was a way for a writer to assert something it had not
+earned:
+
+- **The label is looked up, not read.** The writer names a lane by an
+  allowlisted `jobId`; the reader maps that id to a fixed label it
+  already trusts. A truncation bound is not a content guarantee — a
+  truncated free-text label still carries whatever the writer put in it
+  — so a writer-supplied label is dropped rather than shortened.
+- **The key must be a fixed opaque digest.** A key of any other shape
+  is **refused**, not sanitised, because a sanitised key could still
+  carry content.
+- **Booleans are booleans and timestamps are UTC.** The string
+  `"false"` is not a boolean (`bool("false")` is `True` in Python),
+  so accepting strings would let a writer assert `verified`. A
+  date-only string or a local time with no offset is refused, not
+  reinterpreted. A `status` of `verified` without a strictly-true
+  `verified` flag is **downgraded to `classified`** — a writer cannot
+  claim a finished recovery with one word.
 
 ### The rules the panel follows
 
@@ -269,6 +299,26 @@ The closed vocabularies exist on both sides — TypeScript in
 side imports the other. A test compares them directly, so a change on
 one side that is not mirrored on the other fails the suite instead of
 silently dropping entries from the dashboard.
+
+The same test now guards the **job allowlist** and the **digest shape**,
+and it checks that `docs/recovery-schema.md` — the document the other
+three bots implement against — still agrees with the shipped code. A
+contract document that has drifted from the code would let a peer bot
+write to a contract that is not the one being enforced.
+
+### The peer contract
+
+`docs/recovery-schema.md` is the exact contract for the other three
+bots: the journal path, the allowlisted job ids and their labels, the
+closed vocabularies, the strict field types, and the append-only write
+rule. A script (`scripts/check-recovery-schema-doc.py`) verifies it
+against the code.
+
+**A dashboard with no actual writer is not finished.** Quinn's own
+writer is `scripts/quinn_recovery_writer.py`: it reads the real run
+receipts the scheduler already keeps, classifies each failure, and
+appends contract-conformant rows. It is idempotent, and it reports —
+it never starts, restarts, publishes or sends anything.
 
 ---
 

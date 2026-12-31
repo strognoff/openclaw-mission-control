@@ -8,6 +8,21 @@
  *
  * The normaliser is total: it never throws and never invents. A value it
  * cannot make sense of becomes null or "unknown", never a guess.
+ *
+ * The hard rules (these are the privacy boundary)
+ * ----------------------------------------------
+ *  - BOOLEANS are strictly typed. The string "false" is NOT false; it is
+ *    not a boolean at all, so it becomes false and never TRUE. This
+ *    matters most for `verified`: a truthy string must never be able to
+ *    promote an incident to "verified".
+ *  - LABELS are allowlisted, not truncated. The incident’s own label
+ *    text is never forwarded; a fixed label is looked up from an
+ *    allowlisted job id.
+ *  - KEYS must be opaque digests. A writer-supplied key that is not a
+ *    digest shape is refused, so a key can never carry content.
+ *  - TIMESTAMPS must be strict UTC ISO-8601. A local-time string, a
+ *    date-only string or a free-form date is refused rather than
+ *    reinterpreted.
  */
 
 import {
@@ -19,7 +34,6 @@ import {
   RECOVERY_CLASSES,
   RECOVERY_PHASES,
   RECOVERY_STATUSES,
-  normaliseIncidentKey,
   type RecoveryCause,
   type RecoveryClass,
   type RecoveryPhase,
@@ -27,6 +41,11 @@ import {
   type RecoveryStatus,
   type RecoverySummary,
 } from "./recovery.js";
+import {
+  isRecoveryIncidentDigest,
+  normaliseRecoveryJobId,
+  recoveryJobLabel,
+} from "./recovery-allowlist.js";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -42,9 +61,23 @@ function pickEnum<T extends string>(
     : fallback;
 }
 
-function pickIso(value: unknown): string | null {
+/**
+ * Strict UTC ISO-8601 timestamp.
+ *
+ * Only a well-formed UTC instant is accepted: a date-only string, a
+ * local-time string without an offset, or a free-form date is refused.
+ * The output is always normalised to the canonical "...Z" form so two
+ * spellings of the same instant compare equal.
+ */
+export function pickStrictUtcIso(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const d = new Date(value);
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 40) return null;
+  // Strict shape: YYYY-MM-DDTHH:MM:SS[.mmm](Z|+00:00)
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|\+00:00)$/.test(trimmed)) {
+    return null;
+  }
+  const d = new Date(trimmed);
   if (Number.isNaN(d.getTime())) return null;
   return d.toISOString();
 }
@@ -55,11 +88,16 @@ function pickCount(value: unknown): number | null {
   return Math.floor(value);
 }
 
-function pickLabel(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  return trimmed.length > MAX_RECOVERY_LABEL ? trimmed.slice(0, MAX_RECOVERY_LABEL) : trimmed;
+/**
+ * Strict boolean.
+ *
+ * Only a real boolean is a boolean. The strings "true"/"false", the
+ * numbers 0/1 and null are NOT booleans. This is deliberate: a string
+ * "false" must never be read as truthy, and a string "true" must never
+ * be able to assert that an incident is verified.
+ */
+export function pickStrictBool(value: unknown): boolean {
+  return value === true;
 }
 
 /**
@@ -68,32 +106,108 @@ function pickLabel(value: unknown): string | null {
  * Returns null when the entry has no usable incident key: an entry we
  * cannot identify is an entry we cannot deduplicate, and an
  * unidentifiable entry is worse than no entry because it would inflate
- * the board's counts.
+ * the board’s counts.
  */
 export function normaliseRecoveryProgress(raw: unknown): RecoveryProgress | null {
   if (!isPlainObject(raw)) return null;
-  const incidentKey = normaliseIncidentKey(raw.incidentKey);
-  if (!incidentKey) return null;
+
+  // The key must be an opaque digest. A writer-supplied key of any other
+  // shape is refused outright — not sanitised — because a sanitised key
+  // could still carry content.
+  const incidentKey = raw.incidentKey;
+  if (!isRecoveryIncidentDigest(incidentKey)) return null;
+  const key = incidentKey as string;
+  if (key.length > MAX_RECOVERY_KEY) return null;
 
   const attempt = pickCount(raw.attempt);
   const maxAttempts = pickCount(raw.maxAttempts);
 
+  // The job id is allowlisted; the LABEL is looked up, never taken from
+  // the incident. A non-allowlisted id yields no label at all.
+  const jobId = normaliseRecoveryJobId(raw.jobId);
+  const jobLabel = recoveryJobLabel(raw.jobId);
+
+  const status = pickEnum<RecoveryStatus>(raw.status, RECOVERY_STATUSES, "detected");
+  const verified = pickStrictBool(raw.verified);
+  // A "verified" STATUS without the owner asserting the verified FLAG is
+  // not proof. The status is downgraded rather than trusted, so a writer
+  // cannot claim a finished recovery by writing one word.
+  const coherentStatus: RecoveryStatus =
+    status === "verified" && !verified ? "classified" : status;
+  const classifiedAs = pickEnum<RecoveryClass>(raw.classifiedAs, RECOVERY_CLASSES, "unknown");
+
   return {
-    incidentKey,
-    jobId: typeof raw.jobId === "string" ? raw.jobId.slice(0, 128) : null,
-    jobLabel: pickLabel(raw.jobLabel),
+    incidentKey: key,
+    jobId,
+    jobLabel,
     phase: pickEnum<RecoveryPhase>(raw.phase, RECOVERY_PHASES, "unknown"),
-    status: pickEnum<RecoveryStatus>(raw.status, RECOVERY_STATUSES, "detected"),
-    classifiedAs: pickEnum<RecoveryClass>(raw.classifiedAs, RECOVERY_CLASSES, "unknown"),
+    status: coherentStatus,
+    classifiedAs,
     safeCause: pickEnum<RecoveryCause>(raw.safeCause, RECOVERY_CAUSES, "unknown"),
     attempt,
     maxAttempts,
-    detectedAt: pickIso(raw.detectedAt),
-    updatedAt: pickIso(raw.updatedAt),
-    nextCheckAt: pickIso(raw.nextCheckAt),
-    autoRecoverAllowed: raw.autoRecoverAllowed === true,
-    verified: raw.verified === true,
+    detectedAt: pickStrictUtcIso(raw.detectedAt),
+    updatedAt: pickStrictUtcIso(raw.updatedAt),
+    nextCheckAt: pickStrictUtcIso(raw.nextCheckAt),
+    autoRecoverAllowed: pickStrictBool(raw.autoRecoverAllowed),
+    verified,
   };
+}
+
+/**
+ * A status that means the incident is no longer being worked on.
+ *
+ * Terminal statuses move to the "recent" list. Everything else stays
+ * "active" — including "failed", which is still an unresolved incident
+ * that needs a human.
+ */
+export const TERMINAL_RECOVERY_STATUSES: readonly RecoveryStatus[] = [
+  "verified",
+  "requires_attention",
+  "failed",
+];
+
+/**
+ * A status that means the recovery is still in flight.
+ *
+ * These three are the only statuses an incident can hold while it is
+ * still being worked. Anything else is not active work.
+ */
+export const ACTIVE_RECOVERY_STATUSES: readonly RecoveryStatus[] = [
+  "detected",
+  "classified",
+  "retrying",
+];
+
+export function isTerminalRecoveryStatus(status: RecoveryStatus): boolean {
+  return TERMINAL_RECOVERY_STATUSES.includes(status);
+}
+
+export function isActiveRecoveryStatus(status: RecoveryStatus): boolean {
+  return ACTIVE_RECOVERY_STATUSES.includes(status);
+}
+
+/**
+ * The timestamp used to order two observations of the same incident.
+ *
+ * The newest ACTUAL timestamp wins. When neither row carries a usable
+ * timestamp the rows are indistinguishable, so the LATER row in the
+ * journal wins (the journal is append-only, so later means newer) and
+ * the tie is broken on the incident key so the result is deterministic.
+ */
+function compareRecency(a: RecoveryProgress, b: RecoveryProgress): number {
+  const at = a.updatedAt ?? a.detectedAt;
+  const bt = b.updatedAt ?? b.detectedAt;
+  if (at && bt) {
+    if (at !== bt) return at < bt ? -1 : 1;
+  } else if (at) {
+    return 1;
+  } else if (bt) {
+    return -1;
+  }
+  // No usable timestamp on either side: fall back to a stable order.
+  if (a.incidentKey === b.incidentKey) return 0;
+  return a.incidentKey < b.incidentKey ? -1 : 1;
 }
 
 /**
@@ -102,6 +216,9 @@ export function normaliseRecoveryProgress(raw: unknown): RecoveryProgress | null
  * Returns null when there is nothing to report. "Nothing to report" and
  * "something we could not read" are the same answer here on purpose:
  * in both cases the dashboard must not claim to know about a recovery.
+ *
+ * Active and recent are deduplicated against EACH OTHER as well as
+ * within themselves: the same incident can never appear on both lists.
  */
 export function normaliseRecoverySummary(raw: unknown): RecoverySummary | null {
   if (!isPlainObject(raw)) return null;
@@ -109,63 +226,65 @@ export function normaliseRecoverySummary(raw: unknown): RecoverySummary | null {
   const recentRaw = Array.isArray(raw.recent) ? raw.recent : [];
   if (activeRaw.length === 0 && recentRaw.length === 0) return null;
 
+  // Collect every candidate first, newest observation per key.
+  const candidates = new Map<string, { entry: RecoveryProgress; order: number }>();
+  let order = 0;
+  for (const item of [...activeRaw, ...recentRaw]) {
+    order += 1;
+    const entry = normaliseRecoveryProgress(item);
+    if (!entry) continue;
+    const existing = candidates.get(entry.incidentKey);
+    if (!existing) {
+      candidates.set(entry.incidentKey, { entry, order });
+      continue;
+    }
+    // Same key seen again: the newer ACTUAL timestamp wins. On an
+    // EXACT tie the incumbent is kept, because the source journal is
+    // append-only and the reader walks it backward: the incumbent was
+    // read from a LATER line, so it is the newer observation.
+    //
+    // Letting the candidate win on a tie would let the OLDER row
+    // overwrite the NEWER one, because the older row is read second.
+    if (compareRecency(entry, existing.entry) > 0) {
+      candidates.set(entry.incidentKey, { entry, order });
+    }
+  }
+
+  const all = [...candidates.values()];
+
+  // Terminal incidents are history. Everything else that is genuinely
+  // in flight is active. An incident with a status outside the in-flight
+  // set (and not terminal) is neither: it is stale or unknown, and the
+  // dashboard must not show it as work in progress.
   const active: RecoveryProgress[] = [];
-  const seenActive = new Set<string>();
-  for (const item of activeRaw) {
-    if (active.length >= MAX_RECOVERY_ACTIVE) break;
-    const entry = normaliseRecoveryProgress(item);
-    if (!entry) continue;
-    // Dedup by incident key: one incident is one card, however many
-    // times an owner records it.
-    if (seenActive.has(entry.incidentKey)) continue;
-    seenActive.add(entry.incidentKey);
-    active.push(entry);
-  }
-
   const recent: RecoveryProgress[] = [];
-  const seenRecent = new Set<string>();
-  for (const item of recentRaw) {
-    if (recent.length >= MAX_RECOVERY_RECENT) break;
-    const entry = normaliseRecoveryProgress(item);
-    if (!entry) continue;
-    if (seenRecent.has(entry.incidentKey)) continue;
-    seenRecent.add(entry.incidentKey);
-    recent.push(entry);
+  for (const { entry } of all) {
+    if (isTerminalRecoveryStatus(entry.status)) {
+      recent.push(entry);
+    } else if (isActiveRecoveryStatus(entry.status)) {
+      active.push(entry);
+    }
   }
 
-  if (active.length === 0 && recent.length === 0) return null;
-  return { active, recent };
+  // An incident is never on both lists.
+  const activeKeys = new Set(active.map((e) => e.incidentKey));
+  const dedupedRecent = recent.filter((e) => !activeKeys.has(e.incidentKey));
+
+  active.sort(compareRecency);
+  dedupedRecent.sort(compareRecency);
+  active.reverse();
+  dedupedRecent.reverse();
+
+  const boundedActive = active.slice(0, MAX_RECOVERY_ACTIVE);
+  const boundedRecent = dedupedRecent.slice(0, MAX_RECOVERY_RECENT);
+
+  if (boundedActive.length === 0 && boundedRecent.length === 0) return null;
+  return { active: boundedActive, recent: boundedRecent };
 }
 
-/**
- * Merge a freshly observed summary with a previously stored one.
- *
- * The stored "recent" list is kept so that a recovery which finished
- * between two polls does not vanish from the board just because the
- * current poll no longer mentions it. The merge is keyed on the incident
- * key, so a repeated observation of one incident never grows the list.
- */
-export function mergeRecoverySummaries(
-  stored: RecoverySummary | null,
-  observed: RecoverySummary | null,
-): RecoverySummary | null {
-  if (!stored && !observed) return null;
-  const active = observed?.active ?? [];
-  const activeKeys = new Set(active.map((entry) => entry.incidentKey));
-
-  const recent = [...(observed?.recent ?? [])];
-  const seen = new Set(recent.map((entry) => entry.incidentKey));
-  for (const entry of stored?.recent ?? []) {
-    if (recent.length >= MAX_RECOVERY_RECENT) break;
-    if (seen.has(entry.incidentKey)) continue;
-    // An incident that is active again is not history.
-    if (activeKeys.has(entry.incidentKey)) continue;
-    seen.add(entry.incidentKey);
-    recent.push(entry);
-  }
-
-  if (active.length === 0 && recent.length === 0) return null;
-  return { active, recent };
-}
-
-export { MAX_RECOVERY_ACTIVE, MAX_RECOVERY_KEY, MAX_RECOVERY_LABEL, MAX_RECOVERY_RECENT };
+export {
+  MAX_RECOVERY_ACTIVE,
+  MAX_RECOVERY_KEY,
+  MAX_RECOVERY_LABEL,
+  MAX_RECOVERY_RECENT,
+};

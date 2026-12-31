@@ -70,7 +70,7 @@ describe("remote recovery reader", () => {
     const out = readRecovery([
       JSON.stringify({
         incidentKey: "inc_8803cdc7e2817aa4",
-        jobLabel: "df-pm",
+        jobId: "df-pm",
         phase: "media",
         status: "requires_attention",
         classifiedAs: "validation",
@@ -83,10 +83,14 @@ describe("remote recovery reader", () => {
         autoRecoverAllowed: true,
         verified: false,
       }),
-    ]) as { active: Record<string, unknown>[]; recent: unknown[] };
+    ]) as { active: Record<string, unknown>[]; recent: Record<string, unknown>[] };
 
-    expect(out.active).toHaveLength(1);
-    const entry = out.active[0];
+    // "requires_attention" is a TERMINAL status under the current
+    // contract: the incident is no longer in flight, so it is history,
+    // not active work.
+    expect(out.active).toHaveLength(0);
+    expect(out.recent).toHaveLength(1);
+    const entry = out.recent[0];
     expect(entry.incidentKey).toBe("inc_8803cdc7e2817aa4");
     expect(entry.phase).toBe("media");
     expect(entry.status).toBe("requires_attention");
@@ -101,7 +105,7 @@ describe("remote recovery reader", () => {
     const out = readRecovery([
       JSON.stringify({
         incidentKey: "inc_8803cdc7e2817aa4",
-        jobLabel: "df-pm",
+        jobId: "df-pm",
         phase: "media",
         status: "classified",
         errorText: "Blocked at visual review - scenes 2 and 3 blocked for text",
@@ -113,6 +117,8 @@ describe("remote recovery reader", () => {
       }),
     ]) as { active: Record<string, unknown>[] };
 
+    // "classified" is in-flight, so this incident stays active.
+    expect(out.active).toHaveLength(1);
     const entry = out.active[0];
     for (const forbidden of [
       "errorText",
@@ -147,7 +153,7 @@ describe("remote recovery reader", () => {
   it("keeps an unknown class, phase and cause unknown", () => {
     const out = readRecovery([
       JSON.stringify({
-        incidentKey: "inc_abc",
+        incidentKey: "inc_abc0123456789ab0",
         phase: "not_a_phase",
         classifiedAs: "not_a_class",
         safeCause: "not_a_cause",
@@ -164,7 +170,7 @@ describe("remote recovery reader", () => {
     const out = readRecovery([
       JSON.stringify({
         incidentKey: "df pm blocked at media because text",
-        jobLabel: "df-pm",
+        jobId: "df-pm",
       }),
     ]);
     expect(out).toBeNull();
@@ -173,14 +179,14 @@ describe("remote recovery reader", () => {
   it("keeps the newest row per incident key and skips a torn final line", () => {
     const out = readRecovery([
       JSON.stringify({
-        incidentKey: "inc_same",
-        jobLabel: "df-pm",
+        incidentKey: "inc_5a5e000000000000",
+        jobId: "df-pm",
         status: "detected",
         attempt: 0,
       }),
       JSON.stringify({
-        incidentKey: "inc_same",
-        jobLabel: "df-pm",
+        incidentKey: "inc_5a5e000000000000",
+        jobId: "df-pm",
         status: "retrying",
         attempt: 1,
       }),
@@ -194,7 +200,7 @@ describe("remote recovery reader", () => {
 
   it("bounds the number of active entries", () => {
     const many = Array.from({ length: 60 }, (_, i) =>
-      JSON.stringify({ incidentKey: `inc_${i}`, jobLabel: "df-pm" }),
+      JSON.stringify({ incidentKey: `inc_${i.toString(16).padStart(16, "0")}`, jobId: "df-pm" }),
     );
     const out = readRecovery(many) as {
       active: unknown[];

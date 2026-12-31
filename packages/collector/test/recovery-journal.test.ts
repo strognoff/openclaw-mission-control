@@ -15,21 +15,23 @@ import {
   readRecoverySummary,
 } from "../src/recovery-journal.js";
 
-const reader = (content: string) => async () => content;
+const reader = (content: string) => async () => Buffer.from(content, "utf8");
 
 function row(overrides: Record<string, unknown> = {}) {
   return JSON.stringify({
-    incidentKey: "inc_abc123",
-    jobLabel: "df-pm",
+    incidentKey: "inc_abc1230123456789",
+    jobId: "df-pm",
     phase: "media",
     status: "classified",
     classifiedAs: "validation",
     safeCause: "hold_for_review",
     attempt: 1,
     maxAttempts: 3,
-    detectedAt: 1_700_000_000,
-    updatedAt: 1_700_000_100,
+    detectedAt: "2023-11-14T22:13:20Z",
+    updatedAt: "2023-11-14T22:13:21Z",
     nextCheckAt: null,
+    autoRecoverAllowed: false,
+    verified: false,
     lastError: "validation",
     retryable: false,
     stages: [],
@@ -41,14 +43,14 @@ describe("recovery journal reader", () => {
   it("returns nothing when the journal is missing", async () => {
     const res = await parseRecoveryJournal({
       path: "/nonexistent/journal.jsonl",
-      readFile: async () => {
+      readBytes: async () => {
         throw new Error("ENOENT");
       },
     });
     expect(res.rows).toEqual([]);
     const summary = await readRecoverySummary({
       path: "/nonexistent/journal.jsonl",
-      readFile: async () => {
+      readBytes: async () => {
         throw new Error("ENOENT");
       },
     });
@@ -57,34 +59,34 @@ describe("recovery journal reader", () => {
 
   it("dedups by incident key and keeps the newest row", async () => {
     const content = [
-      row({ status: "detected", updatedAt: 1_700_000_000 }),
-      row({ status: "classified", updatedAt: 1_700_000_100 }),
-      row({ status: "requires_attention", updatedAt: 1_700_000_200 }),
+      row({ status: "detected", updatedAt: "2023-11-14T22:13:20Z" }),
+      row({ status: "classified", updatedAt: "2023-11-14T22:13:21Z" }),
+      row({ status: "requires_attention", updatedAt: "2023-11-14T22:13:22Z" }),
     ].join("\n");
-    const res = await parseRecoveryJournal({ path: "j", readFile: reader(content) });
+    const res = await parseRecoveryJournal({ path: "j", readBytes: reader(content) });
     expect(res.rows).toHaveLength(1);
     expect(res.rows[0].status).toBe("requires_attention");
   });
 
   it("keeps distinct incidents separate", async () => {
     const content = [
-      row({ incidentKey: "inc_one" }),
-      row({ incidentKey: "inc_two", status: "verified" }),
+      row({ incidentKey: "inc_1111111111111111" }),
+      row({ incidentKey: "inc_2222222222222222", status: "verified", verified: true }),
     ].join("\n");
-    const res = await parseRecoveryJournal({ path: "j", readFile: reader(content) });
+    const res = await parseRecoveryJournal({ path: "j", readBytes: reader(content) });
     expect(res.rows).toHaveLength(2);
   });
 
   it("skips a torn final line without failing the read", async () => {
     const content = row() + "\n" + '{"incidentKey":"inc_bro';
-    const res = await parseRecoveryJournal({ path: "j", readFile: reader(content) });
+    const res = await parseRecoveryJournal({ path: "j", readBytes: reader(content) });
     expect(res.rows).toHaveLength(1);
     expect(res.skipped).toBeGreaterThanOrEqual(1);
   });
 
   it("drops rows with no incident key", async () => {
     const content = [JSON.stringify({ status: "detected" }), row()].join("\n");
-    const res = await parseRecoveryJournal({ path: "j", readFile: reader(content) });
+    const res = await parseRecoveryJournal({ path: "j", readBytes: reader(content) });
     expect(res.rows).toHaveLength(1);
   });
 
@@ -94,7 +96,7 @@ describe("recovery journal reader", () => {
       secret: "sk-live-abcdef",
       note: "user@realperson.com",
     });
-    const summary = await readRecoverySummary({ path: "j", readFile: reader(content) });
+    const summary = await readRecoverySummary({ path: "j", readBytes: reader(content) });
     expect(summary).not.toBeNull();
     const serialised = JSON.stringify(summary);
     expect(serialised).not.toContain("Traceback");
@@ -105,7 +107,7 @@ describe("recovery journal reader", () => {
 
   it("does not report an unverified incident as verified", async () => {
     const content = row({ status: "classified", classifiedAs: "transient" });
-    const summary = await readRecoverySummary({ path: "j", readFile: reader(content) });
+    const summary = await readRecoverySummary({ path: "j", readBytes: reader(content) });
     expect(summary).not.toBeNull();
     const all = [...(summary?.active ?? []), ...(summary?.recent ?? [])];
     for (const entry of all) {
@@ -117,7 +119,7 @@ describe("recovery journal reader", () => {
 
   it("bounds a runaway journal", async () => {
     const huge = "x".repeat(MAX_JOURNAL_BYTES + 1024);
-    const res = await parseRecoveryJournal({ path: "j", readFile: reader(huge) });
+    const res = await parseRecoveryJournal({ path: "j", readBytes: reader(huge) });
     expect(res.rows).toHaveLength(0);
   });
 });

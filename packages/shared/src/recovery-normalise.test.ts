@@ -29,8 +29,8 @@ import {
 
 function entry(overrides: Record<string, unknown> = {}) {
   return {
-    incidentKey: "inc_abc123",
-    jobLabel: "df-pm",
+    incidentKey: "inc_abc1230123456789",
+    jobId: "df-pm",
     phase: "media",
     status: "classified",
     classifiedAs: "validation",
@@ -40,8 +40,8 @@ function entry(overrides: Record<string, unknown> = {}) {
     detectedAt: "2023-11-14T22:13:20.000Z",
     updatedAt: "2023-11-14T22:13:20.100Z",
     nextCheckAt: null,
-    lastError: "validation",
-    retryable: false,
+    autoRecoverAllowed: false,
+    verified: false,
     ...overrides,
   };
 }
@@ -158,7 +158,7 @@ describe("normaliseRecoverySummary", () => {
 
   it("bounds the active list", () => {
     const many = Array.from({ length: MAX_RECOVERY_ACTIVE + 25 }, (_, i) =>
-      entry({ incidentKey: "inc_" + i }),
+      entry({ incidentKey: "inc_" + i.toString(16).padStart(16, "0") }),
     );
     const out = normaliseRecoverySummary({ active: many, recent: [] });
     expect(out?.active.length).toBeLessThanOrEqual(MAX_RECOVERY_ACTIVE);
@@ -166,10 +166,10 @@ describe("normaliseRecoverySummary", () => {
 
   it("separates verified entries into recent", () => {
     const out = normaliseRecoverySummary({
-      active: [entry({ incidentKey: "inc_a" })],
-      recent: [entry({ incidentKey: "inc_b", status: "verified" })],
+      active: [entry({ incidentKey: "inc_aaaaaaaaaaaaaaaa" })],
+      recent: [entry({ incidentKey: "inc_bbbbbbbbbbbbbbbb", status: "verified", verified: true })],
     });
-    expect(out?.active.some((e) => e.incidentKey === "inc_b")).toBe(false);
-    expect(out?.recent.some((e) => e.incidentKey === "inc_b")).toBe(true);
+    expect(out?.active.some((e) => e.incidentKey === "inc_bbbbbbbbbbbbbbbb")).toBe(false);
+    expect(out?.recent.some((e) => e.incidentKey === "inc_bbbbbbbbbbbbbbbb")).toBe(true);
   });
 });

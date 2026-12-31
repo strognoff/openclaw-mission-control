@@ -70,6 +70,15 @@ MAX_FAILING = 10
 # It is read here with the same discipline as everything else: a fixed
 # path discovered from the account's home, a hard byte cap, a hard row
 # cap, a closed vocabulary, and no raw text ever crossing the boundary.
+#
+# PRIVACY RULES enforced here (do not loosen):
+#  - BOOLEANS are strictly typed: bool("false") is True, so the string
+#    "false" would wrongly read as truthy. Only a real bool counts.
+#    A string must never be able to assert `verified`.
+#  - LABELS are allowlisted, never taken from the incident. A writer
+#    that invents a label gets the label dropped.
+#  - KEYS must match the opaque digest shape exactly.
+#  - TIMESTAMPS must be strict UTC ISO-8601.
 RECOVERY_MAX_BYTES = 64 * 1024
 RECOVERY_MAX_ROWS = 200
 RECOVERY_MAX_ACTIVE = 20
@@ -122,7 +131,51 @@ RECOVERY_CAUSES = (
     "hold_for_review",
 )
 
-_KEY_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+# Statuses that mean the incident is no longer being worked on. These
+# go to "recent". Anything else that is not in-flight is neither active
+# nor recent - it is stale or unknown and is not shown as work.
+RECOVERY_TERMINAL_STATUSES = ("verified", "requires_attention", "failed")
+RECOVERY_ACTIVE_STATUSES = ("detected", "classified", "retrying")
+
+# The opaque incident digest shape. Must stay identical to
+# RECOVERY_INCIDENT_DIGEST_RE in packages/shared/src/recovery-allowlist.ts.
+_RECOVERY_DIGEST_RE = re.compile(r"^inc_[0-9a-f]{16}$")
+
+# Strict UTC ISO-8601. Must stay identical to pickStrictUtcIso in
+# packages/shared/src/recovery-normalise.ts.
+_RECOVERY_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|\+00:00)$")
+
+# Allowlisted recovery job ids. Must stay identical to
+# RECOVERY_JOB_IDS in packages/shared/src/recovery-allowlist.ts.
+RECOVERY_JOB_IDS = (
+    "df-am",
+    "df-lunch",
+    "df-midnight",
+    "df-pm",
+    "pv-am",
+    "pv-lunch",
+    "pv-midnight",
+    "pv-pm",
+    "linkedin-daily",
+    "bd-am",
+    "bd-pm",
+)
+
+# Allowlisted recovery job ids -> fixed label. Must stay identical to
+# RECOVERY_JOB_LABELS in packages/shared/src/recovery-allowlist.ts.
+RECOVERY_JOB_LABELS = {
+    "df-am": "Dark Brief · Recover video pipeline",
+    "df-lunch": "Dark Brief · Recover video pipeline",
+    "df-midnight": "Dark Brief · Recover video pipeline",
+    "df-pm": "Dark Brief · Recover video pipeline",
+    "pv-am": "Positive Vibes · Recover video pipeline",
+    "pv-lunch": "Positive Vibes · Recover video pipeline",
+    "pv-midnight": "Positive Vibes · Recover video pipeline",
+    "pv-pm": "Positive Vibes · Recover video pipeline",
+    "linkedin-daily": "LinkedIn · Recover daily news video",
+    "bd-am": "Big Dino · Recover video pipeline",
+    "bd-pm": "Big Dino · Recover video pipeline",
+}
 
 SQLITE_TIMEOUT_S = 0.2
 # The verified local readiness port every agent host serves. It is a
@@ -1161,16 +1214,32 @@ def recovery_journal_path() -> str:
     return os.path.join(home(), ".openclaw", "workspace", "state", "recovery", "journal.jsonl")
 
 
-def _recovery_str(value, limit):
-    """A bounded string, or None. Never a raw log line or a path."""
+def _recovery_job_id(value):
+    """An allowlisted recovery job id, or None.
+
+    The id is matched against the shared allowlist. Anything else is
+    dropped: the incident is still reportable, it just carries no label.
+    """
     if not isinstance(value, str):
         return None
-    text = value.strip()
-    if not text:
+    trimmed = value.strip().lower()
+    if trimmed in RECOVERY_JOB_LABELS:
+        return trimmed
+    return None
+
+
+def _recovery_label(value):
+    """The FIXED label for an allowlisted job id, or None.
+
+    The label is looked up from the allowlist. It is never read from the
+    incident, and it is never truncated out of the incident. Truncation
+    is a length bound, not a content guarantee: a truncated free-text
+    label still carries whatever the writer put in it.
+    """
+    job_id = _recovery_job_id(value)
+    if job_id is None:
         return None
-    if len(text) > limit:
-        text = text[:limit]
-    return text
+    return RECOVERY_JOB_LABELS[job_id]
 
 
 def _recovery_enum(value, allowed, default="unknown"):
@@ -1185,11 +1254,49 @@ def _recovery_enum(value, allowed, default="unknown"):
 
 
 def _recovery_int(value, limit):
+    """A bounded non-negative integer, or 0.
+
+    A bool is not an integer here: True would otherwise become 1.
+    """
     if isinstance(value, bool):
         return 0
     if isinstance(value, int) and 0 <= value <= limit:
         return value
     return 0
+
+
+def _recovery_bool(value):
+    """A STRICT boolean.
+
+    Only a real bool counts. bool("false") is True, so accepting a
+    string here would let a writer assert `verified` with the literal
+    text "false" - and more importantly would let a NON-boolean truthy
+    value promote an incident to verified.
+    """
+    return value is True
+
+
+def _recovery_utc(value):
+    """A strict UTC ISO-8601 timestamp, or None.
+
+    Only a well-formed UTC instant is accepted. A date-only string, a
+    local-time string without an offset, or a free-form date is
+    refused rather than reinterpreted.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or len(text) > 40:
+        return None
+    if not _RECOVERY_UTC_RE.match(text):
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _recovery_entry(raw):
@@ -1201,27 +1308,72 @@ def _recovery_entry(raw):
     """
     if not isinstance(raw, dict):
         return None
-    key = _recovery_str(raw.get("incidentKey"), RECOVERY_MAX_KEY)
-    if not key or not _KEY_OK.match(key):
-        # A key that is not opaque-safe is not displayed at all.
+    key = raw.get("incidentKey")
+    if not isinstance(key, str) or not _RECOVERY_DIGEST_RE.match(key.strip()):
+        # A key that is not an opaque digest is not displayed at all. It is
+        # REFUSED, not sanitised: a sanitised key could still carry content.
         return None
+    status = _recovery_enum(raw.get("status"), RECOVERY_STATUSES, "detected")
+    verified = _recovery_bool(raw.get("verified"))
+    if status == "verified" and not verified:
+        # A "verified" STATUS without the owner asserting the verified
+        # FLAG is not proof. The status is downgraded rather than trusted,
+        # so a writer cannot claim a finished recovery by writing one word.
+        status = "classified"
     entry = {
-        "incidentKey": key,
-        "jobId": _recovery_str(raw.get("jobId"), RECOVERY_MAX_LABEL),
-        "jobLabel": _recovery_str(raw.get("jobLabel"), RECOVERY_MAX_LABEL),
+        "incidentKey": key.strip(),
+        "jobId": _recovery_job_id(raw.get("jobId")),
+        "jobLabel": _recovery_label(raw.get("jobId")),
         "phase": _recovery_enum(raw.get("phase"), RECOVERY_PHASES),
-        "status": _recovery_enum(raw.get("status"), RECOVERY_STATUSES, "detected"),
+        "status": status,
         "classifiedAs": _recovery_enum(raw.get("classifiedAs"), RECOVERY_CLASSES),
         "safeCause": _recovery_enum(raw.get("safeCause"), RECOVERY_CAUSES),
         "attempt": _recovery_int(raw.get("attempt"), RECOVERY_MAX_ATTEMPT),
         "maxAttempts": _recovery_int(raw.get("maxAttempts"), RECOVERY_MAX_MAX_ATTEMPTS),
-        "detectedAt": _recovery_str(raw.get("detectedAt"), 40),
-        "updatedAt": _recovery_str(raw.get("updatedAt"), 40),
-        "nextCheckAt": _recovery_str(raw.get("nextCheckAt"), 40),
-        "autoRecoverAllowed": bool(raw.get("autoRecoverAllowed")),
-        "verified": bool(raw.get("verified")),
+        "detectedAt": _recovery_utc(raw.get("detectedAt")),
+        "updatedAt": _recovery_utc(raw.get("updatedAt")),
+        "nextCheckAt": _recovery_utc(raw.get("nextCheckAt")),
+        "autoRecoverAllowed": _recovery_bool(raw.get("autoRecoverAllowed")),
+        "verified": verified,
     }
     return entry
+
+
+def _recovery_recency(entry):
+    """Sort key for two observations of the same incident.
+
+    The newest ACTUAL timestamp wins. When neither row carries a usable
+    timestamp the rows are indistinguishable, so the tie is broken on
+    the incident key so the result is deterministic.
+    """
+    stamp = entry.get("updatedAt") or entry.get("detectedAt") or ""
+    return (stamp, entry.get("incidentKey") or "")
+
+
+def _recovery_is_newer(candidate, incumbent):
+    # Is 'candidate' a newer observation of the incident than 'incumbent'?
+    #
+    # The newest ACTUAL timestamp wins. When neither row carries a usable
+    # timestamp they are indistinguishable by time, so the tie is broken by
+    # READ ORDER: the journal is append-only, so the row read FIRST is the
+    # newer one. (The reader walks the journal backward, so 'read first' is
+    # the last line in the file.)
+    #
+    # Returning True for an exact tie would let the OLDER row overwrite the
+    # NEWER one, because the older row is the one read second.
+    cand_stamp = candidate.get("updatedAt") or candidate.get("detectedAt")
+    inc_stamp = incumbent.get("updatedAt") or incumbent.get("detectedAt")
+    if cand_stamp and inc_stamp:
+        if cand_stamp != inc_stamp:
+            return cand_stamp > inc_stamp
+    elif cand_stamp:
+        return True
+    elif inc_stamp:
+        return False
+    # No usable timestamp on either side: identical by time, so keep the
+    # incumbent, which was read first and therefore came from the later
+    # line in the append-only journal.
+    return False
 
 
 def read_recovery():
@@ -1231,20 +1383,34 @@ def read_recovery():
     native source that is absent, unreadable or malformed simply yields
     nothing. It never raises into the snapshot and never disturbs the
     rest of the envelope.
+
+    The file is opened with O_NOFOLLOW and confirmed to be a regular
+    file, so a symlink, fifo, socket or device is refused rather than
+    read. Only the tail is read, hard-capped.
     """
     path = recovery_journal_path()
+    raw_bytes = b""
+    start = 0
     try:
-        if not os.path.exists(path):
-            return None
-        size = os.path.getsize(path)
-        if size <= 0 or size > RECOVERY_MAX_BYTES:
-            # Too large to read within the cap: unavailable, not zero.
-            return None
-        with open(path, "rb") as handle:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            if info.st_size <= 0:
+                return None
+            if info.st_size > RECOVERY_MAX_BYTES:
+                start = info.st_size - RECOVERY_MAX_BYTES
+                handle.seek(start)
             raw_bytes = handle.read(RECOVERY_MAX_BYTES + 1)
-        if len(raw_bytes) > RECOVERY_MAX_BYTES:
-            return None
-    except (OSError, ValueError):
+            if start:
+                # The tail may have started mid-record.
+                raw_bytes = raw_bytes.split(b"\n", 1)[-1]
+    except OSError:
+        return None
+    if not raw_bytes:
+        return None
+    if len(raw_bytes) > RECOVERY_MAX_BYTES:
         return None
 
     try:
@@ -1255,13 +1421,16 @@ def read_recovery():
     newest = {}
     order = []
     rows = 0
-    for line in text.splitlines():
+    lines = text.splitlines()
+    # Walk BACKWARD so the newest rows are seen first; the row cap then
+    # bounds the work at the newest end.
+    for line in reversed(lines):
+        if rows >= RECOVERY_MAX_ROWS:
+            break
         line = line.strip()
         if not line:
             continue
         rows += 1
-        if rows > RECOVERY_MAX_ROWS:
-            break
         try:
             parsed = json.loads(line)
         except Exception:
@@ -1273,16 +1442,31 @@ def read_recovery():
         key = entry["incidentKey"]
         if key not in newest:
             order.append(key)
-        newest[key] = entry
+            newest[key] = entry
+        else:
+            # Same key seen again. The newest ACTUAL timestamp wins, so a
+            # stale row can never overwrite a newer state just because it
+            # was read first. On an exact tie the incumbent is kept,
+            # because the journal is append-only and the reader walks it
+            # backward: the incumbent was read from a LATER line.
+            if _recovery_is_newer(entry, newest[key]):
+                newest[key] = entry
 
     if not newest:
         return None
 
-    # The newest row per incident key is the current state of that
-    # incident; older rows for the same key are history.
-    entries = [newest[key] for key in order]
-    active = entries[:RECOVERY_MAX_ACTIVE]
-    recent = entries[RECOVERY_MAX_ACTIVE:][:RECOVERY_MAX_RECENT]
+    incidents = [newest[k] for k in order]
+    # Terminal incidents are history. Only the in-flight statuses count
+    # as active; anything else is stale or unknown and is not shown as
+    # work in progress.
+    active = [e for e in incidents if e["status"] in RECOVERY_ACTIVE_STATUSES]
+    recent = [e for e in incidents if e["status"] in RECOVERY_TERMINAL_STATUSES]
+    active.sort(key=_recovery_recency, reverse=True)
+    recent.sort(key=_recovery_recency, reverse=True)
+    active = active[:RECOVERY_MAX_ACTIVE]
+    recent = recent[:RECOVERY_MAX_RECENT]
+    if not active and not recent:
+        return None
     return {"active": active, "recent": recent}
 
 

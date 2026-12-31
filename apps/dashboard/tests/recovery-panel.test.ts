@@ -31,9 +31,9 @@ interface SnapshotLike {
 
 function progress(over: Partial<RecoveryProgress> = {}): RecoveryProgress {
   return {
-    incidentKey: "inc_abc123",
-    jobId: null,
-    jobLabel: "df-pm",
+    incidentKey: "inc_abc1230123456789",
+    jobId: "df-pm",
+    jobLabel: "Dark Brief · Recover video pipeline",
     phase: "media",
     status: "requires_attention",
     classifiedAs: "validation",
@@ -80,14 +80,14 @@ describe("recovery panel collection", () => {
   });
 
   it("de-duplicates the same incident seen in more than one snapshot", () => {
-    const shared = progress({ incidentKey: "inc_same" });
+    const shared = progress({ incidentKey: "inc_5a5e000000000000" });
     const out = collect([
       { agentId: "quinn", recovery: summary([shared]) },
       { agentId: "quinn", recovery: summary([shared]) },
       { agentId: "quinn", recovery: summary([shared]) },
     ]);
     expect(out).toHaveLength(1);
-    expect(out[0].incidentKey).toBe("inc_same");
+    expect(out[0].incidentKey).toBe("inc_5a5e000000000000");
   });
 
   it("keeps distinct incidents apart", () => {
@@ -95,21 +95,27 @@ describe("recovery panel collection", () => {
       {
         agentId: "quinn",
         recovery: summary([
-          progress({ incidentKey: "inc_a" }),
-          progress({ incidentKey: "inc_b" }),
+          progress({ incidentKey: "inc_aaaaaaaaaaaaaaaa" }),
+          progress({ incidentKey: "inc_bbbbbbbbbbbbbbbb" }),
         ]),
       },
     ]);
-    expect(out.map((r) => r.incidentKey)).toEqual(["inc_a", "inc_b"]);
+    expect(out.map((r) => r.incidentKey)).toEqual([
+      "inc_aaaaaaaaaaaaaaaa",
+      "inc_bbbbbbbbbbbbbbbb",
+    ]);
   });
 
   it("collects from both active and recent buckets", () => {
     const s: RecoverySummary = {
-      active: [progress({ incidentKey: "inc_active" })],
-      recent: [progress({ incidentKey: "inc_recent" })],
+      active: [progress({ incidentKey: "inc_cccccccccccccccc" })],
+      recent: [progress({ incidentKey: "inc_dddddddddddddddd" })],
     };
     const out = collect([{ agentId: "quinn", recovery: s }]);
-    expect(out.map((r) => r.incidentKey)).toEqual(["inc_active", "inc_recent"]);
+    expect(out.map((r) => r.incidentKey)).toEqual([
+      "inc_cccccccccccccccc",
+      "inc_dddddddddddddddd",
+    ]);
   });
 });
 
@@ -131,7 +137,9 @@ describe("recovery panel truthfulness", () => {
         }),
       ]),
     );
-    const entry = out?.active?.[0];
+    // The fixture's status is "requires_attention" (TERMINAL), so the
+    // normalised entry is history rather than work in progress.
+    const entry = out?.recent?.[0];
     expect(entry?.classifiedAs).toBe("unknown");
     expect(entry?.phase).toBe("unknown");
     expect(entry?.safeCause).toBe("unknown");
@@ -144,7 +152,7 @@ describe("recovery panel privacy", () => {
       active: [
         {
           incidentKey: "inc_8803cdc7e2817aa4",
-          jobLabel: "df-pm",
+          jobId: "df-pm",
           phase: "media",
           status: "requires_attention",
           classifiedAs: "validation",
@@ -168,7 +176,10 @@ describe("recovery panel privacy", () => {
       recent: [],
     };
     const out = normaliseRecoverySummary(raw);
-    const entry = out?.active?.[0] as Record<string, unknown>;
+    // "requires_attention" is TERMINAL under the current contract, so the
+    // incident is history rather than work in progress.
+    expect(out?.active).toHaveLength(0);
+    const entry = out?.recent?.[0] as Record<string, unknown>;
     for (const forbidden of [
       "errorText",
       "lastError",

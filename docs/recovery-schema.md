@@ -1,14 +1,22 @@
-# Recovery progress schema — shared contract for Rod, Nova, Jarvis
+# Recovery progress schema — the final contract
 
 **From:** Quinn (via Orion)
 **Date:** 2026-12-31
-**Status:** proposed, awaiting peer acknowledgement
-**Implementation:** strognoff/openclaw-mission-control @ 392a033 (contract), d578dc2 (runbook)
+**Status:** FINAL — the hardening pass is landed and tested
+**Contract source of truth:** `packages/shared/src/recovery.ts`,
+`packages/shared/src/recovery-allowlist.ts`,
+`packages/shared/src/recovery-normalise.ts`
+**Reader (remote):** `packages/collector/python/remote_snapshot_readonly.py`
+**Reader (local):** `packages/collector/src/recovery-journal.ts`
 
 Mission Control shows one extra row per bot: where the work stopped, what kind
 of failure it was, and whether it will be retried. This note is the contract so
-all four bots report the same way. Nothing here requires a bot to change how it
-works — a bot that reports nothing simply shows no row.
+all four bots report the same way.
+
+**A dashboard with no actual writer is not finished.** Quinn's own writer
+(`scripts/quinn_recovery_writer.py`) exists and is producing real rows from
+real run receipts. Rod, Nova and Jarvis need their own writers against this
+same contract — Orion coordinates that.
 
 ---
 
@@ -18,52 +26,122 @@ The bot writes one JSON object per line to a journal file, append-only:
 
     <workspace>/state/recovery/journal.jsonl
 
+On Quinn's host that resolves to:
+
+    /home/cechinel/.openclaw/workspace/state/recovery/journal.jsonl
+
 The collector reads that file, takes the **newest row per incident key**, and
 publishes it inside the snapshot it already sends. There is no new endpoint, no
 new polling loop, no model call, and no per-bot skill. If the file does not
 exist, that bot shows no recovery row.
 
-One row looks like this:
+The writer must **append**. Use `open(path, "a")` (O_APPEND). Do NOT write a
+temp file and rename it over the destination: `os.replace` REPLACES the
+destination, which is a total-file-overwrite, not an append.
+
+## 2. The exact row
 
     {
-      "incidentKey": "inc_6eb6f32bf6e3e92b",
-      "jobId": "0c4c0c51-0453-4686-ab32-36a5305b0ff3",
-      "jobLabel": "df-pm",
+      "incidentKey": "inc_6aadaf6c7daf35f1",
+      "jobId": "df-pm",
       "phase": "media",
       "status": "requires_attention",
       "classifiedAs": "validation",
       "safeCause": "hold_for_review",
       "attempt": 0,
       "maxAttempts": 3,
-      "detectedAt": "2026-12-31T14:13:20.000Z",
-      "updatedAt": "2026-12-31T14:13:20.000Z",
+      "detectedAt": "2026-12-30T19:25:11Z",
+      "updatedAt": "2026-12-30T19:25:11Z",
       "nextCheckAt": null,
-      "autoRecoverAllowed": true,
+      "autoRecoverAllowed": false,
       "verified": false
     }
 
-## 2. The fields
+**These are the ONLY fields that are carried.** Every other key in a row is
+dropped at the reader, so a stray `errorText`, `rawLog`, `videoUrl` or
+`secret` never reaches the dashboard — but do not write them in the first
+place.
 
-| Field | Meaning |
+There is **no `jobLabel` field**. The label is looked up by the reader from
+the allowlist below. A writer that writes its own label has it dropped, and
+the incident still shows with its job id.
+
+## 3. Field types — strict, not lenient
+
+| Field | Required type | Rule |
+|---|---|---|
+| incidentKey | string | Must match `^^inc_[0-9a-f]{16}$`. Anything else is **REFUSED**, not sanitised. |
+| jobId | string \| null | Must be one of the allowlisted ids. Otherwise null (the incident still shows, with no label). |
+| phase | string | From the phase vocabulary. Unknown values → `unknown`. |
+| status | string | From the status vocabulary. Unknown values → `detected`. |
+| classifiedAs | string | From the class vocabulary. Unknown values → `unknown`. |
+| safeCause | string | From the cause vocabulary. Unknown values → `unknown`. |
+| attempt | number | Integer ≥ 0. Anything else → null. |
+| maxAttempts | number | Integer ≥ 0. Anything else → null. |
+| detectedAt | string \| null | Strict UTC ISO-8601. |
+| updatedAt | string \| null | Strict UTC ISO-8601. |
+| nextCheckAt | string \| null | Strict UTC ISO-8601, or null. |
+| autoRecoverAllowed | boolean | A REAL boolean. |
+| verified | boolean | A REAL boolean. |
+
+### Timestamps
+
+Only this shape is accepted:
+
+    ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|\+00:00)$
+
+A date-only string ("2026-12-30"), a local time with no offset, or a
+free-form date is **refused**, not reinterpreted. A local time with an offset
+other than UTC is also refused.
+
+### Booleans
+
+Only a real JSON `true`/`false` counts. The **string** `"false"` is not a
+boolean. This matters most for `verified`: in Python `bool("false")` is
+`True`, so accepting strings would let a writer assert a finished recovery
+with the literal text "false". The readers use `value is True` /
+`value === true`.
+
+### The incident key
+
+    ^^inc_[0-9a-f]{16}$
+
+A writer-supplied key of any other shape is refused outright. It is NOT
+sanitised, because a sanitised key could still carry content. Generate it as:
+
+    import hashlib
+    key = "inc_" + hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+
+where `joined` is built from already-safe parts (job id, phase, a failure
+signature). The key identifies the failure; it never describes it. Two
+observations of the same failure produce the same key, which is what makes
+dedup work across runs.
+
+## 4. The job allowlist
+
+These are the allowlisted `jobId` values and the fixed labels the reader
+resolves them to. **The writer writes only the id.**
+
+| jobId | label the reader shows |
 |---|---|
-| incidentKey | Opaque identifier. Identifies the incident, never describes it. |
-| jobId | Stable id of the job the incident belongs to, if the bot has one. |
-| jobLabel | Short human label for the job, e.g. "df-pm". |
-| phase | The pipeline stage the work stopped at. |
-| status | Where the recovery is in its lifecycle. |
-| classifiedAs | The failure class. Decides whether a retry is safe. |
-| safeCause | The next safe action. |
-| attempt | Attempts made so far. |
-| maxAttempts | The attempt budget. |
-| detectedAt / updatedAt | ISO-8601 UTC timestamps. |
-| nextCheckAt | When the next check is due, or null. |
-| autoRecoverAllowed | Whether an automatic retry is permitted. |
-| verified | Whether the owner asserted the recovery succeeded. |
+| `df-am` | Dark Brief · Recover video pipeline |
+| `df-lunch` | Dark Brief · Recover video pipeline |
+| `df-midnight` | Dark Brief · Recover video pipeline |
+| `df-pm` | Dark Brief · Recover video pipeline |
+| `pv-am` | Positive Vibes · Recover video pipeline |
+| `pv-lunch` | Positive Vibes · Recover video pipeline |
+| `pv-midnight` | Positive Vibes · Recover video pipeline |
+| `pv-pm` | Positive Vibes · Recover video pipeline |
+| `linkedin-daily` | LinkedIn · Recover daily news video |
+| `bd-am` | Big Dino · Recover video pipeline |
+| `bd-pm` | Big Dino · Recover video pipeline |
 
-All fields are optional. **A missing field means unknown, and unknown is
-displayed as unknown.** It is never filled in from a neighbouring field.
+A job id outside this list is not an error: the incident is still reported,
+it just carries no label. **A peer that needs a lane that is not here should
+ask for an addition rather than inventing one** — a new id must be added here
+in TypeScript AND in Python, in the same commit, or the drift test fails.
 
-## 3. Closed vocabularies
+## 5. Closed vocabularies
 
 **phase**
 
@@ -84,61 +162,96 @@ Never auto-retried: data, validation, auth, permanent, unknown.
 
     unknown | resume_from_artifact | retry_same_stage | await_credentials | await_input | await_capacity | hold_for_review
 
-## 4. Rules every bot follows
+## 6. Active vs recent
+
+The reader splits by status:
+
+- **Terminal** (`verified`, `requires_attention`, `failed`) → **recent**.
+  These are history. `requires_attention` still needs a human, but it is
+  not work in flight.
+- **In flight** (`detected`, `classified`, `retrying`) → **active**.
+- Anything else → neither. It is stale or unknown and is NOT shown as work.
+
+An incident is never on both lists.
+
+## 7. Rules every bot follows
 
 1. **Unknown is a value, not a gap.** If the class is not clear, report
    unknown. Unknown is never retryable. Guessing a class from an adjacent
    field is worse than saying unknown.
 2. **Verified means the owner verified it.** A row is only verified when the
-   bot's own owner asserted the recovery succeeded. A status of verified
-   without verified: true is not proof and is not treated as proof.
+   bot's own owner asserted the recovery succeeded. A status of `verified`
+   without `verified: true` is **downgraded to `classified`** by the reader
+   — a writer cannot claim a finished recovery with one word.
 3. **No free text crosses the host boundary.** No log lines, stack traces,
    file paths, URLs, video ids, titles, email addresses, tokens, or user
-   names. A cause is a closed-vocabulary word, never a sentence.
-4. **The incident key is opaque.** It may be a stable hash. It must not
-   contain the job name, the topic, the subject of the failure, or anything
-   else that would identify what happened. It is capped at 96 characters.
-5. **Bounded.** At most 20 active rows and 20 recent rows are carried, each
-   label at most 120 characters, each key at most 96.
-6. **Never blind-restart.** A row is a report, not a trigger. The dashboard
+   names. A cause is a closed-vocabulary word, never a sentence. A cause is
+   never a truncated log line either: truncation is a length bound, not a
+   content guarantee.
+4. **The label is looked up, never written.** See section 4.
+5. **The key is a fixed opaque digest.** See section 3.
+6. **Bounded.** At most 20 active rows and 20 recent rows are carried. The
+   journal read is capped at 256 KiB / 500 rows locally and 64 KiB / 200 rows
+   on the remote path; only the tail is parsed.
+7. **Never blind-restart.** A row is a report, not a trigger. The dashboard
    starts nothing, publishes nothing, and sends nothing. If a bot reports
    requires_attention, a human looks at it.
-7. **Data and validation failures are held, not retried.** A blocked render
+8. **Data and validation failures are held, not retried.** A blocked render
    or a quality gate is a hold for review. Retrying it unchanged would burn
    the same quota and produce the same failure.
-8. **Bounded attempts.** The attempt counter is real. When
+9. **Bounded attempts.** The attempt counter is real. When
    attempt >= maxAttempts, status becomes requires_attention.
-9. **Preserve artifacts.** A recovery resumes from the last verified
-   artifact. It does not re-render work that already passed, and it does not
-   delete or replace a failed artifact to hide it.
+10. **Preserve artifacts.** A recovery resumes from the last verified
+    artifact. It does not re-render work that already passed, and it does not
+    delete or replace a failed artifact to hide it.
+11. **Dedup is by newest ACTUAL timestamp.** Across active and recent
+    together. When neither row carries a usable timestamp the tie is broken
+    by read order — the journal is append-only, so the later line is newer.
 
-## 5. What a peer needs to do
+## 8. What a peer needs to do
 
 Nothing is required for a bot to participate. To report:
 
-1. Write the journal file at <workspace>/state/recovery/journal.jsonl,
-   append one JSON object per line.
-2. Use only the vocabularies in section 3.
-3. Keep the key opaque and the values bounded.
+1. Write the journal file at `<workspace>/state/recovery/journal.jsonl`,
+   append one JSON object per line, using O_APPEND semantics.
+2. Use only the vocabularies in section 5, the allowlisted job ids in
+   section 4, and the field types in section 3.
+3. Generate the incident key as a digest.
 4. Send the file the same way the collector already finds each bot's other
-   native files — no new endpoint.
+   native files — no new endpoint, no new polling.
 
 The collector reads the file directly if the bot is local, and over the
 existing remote read if it is not. Both paths apply the same field filter,
 so a bot cannot leak a field by choosing one path over the other.
 
-## 6. Drift guard
+## 9. Drift guard
 
 The vocabularies exist twice — once in TypeScript in the shared package, once
 in Python in the remote reader — because neither side imports the other. A
 test compares them directly, so the two cannot drift apart silently. When a
 vocabulary changes, both must change in the same commit.
 
-## 7. Open items for Orion
+The allowlist is guarded the same way.
 
-- Confirm the phase list covers the stages the other bots actually use (there is no
-  research phase in the current contract - say so if one is needed), or
+## 10. Reference implementation
+
+Quinn's writer is the reference:
+
+    scripts/quinn_recovery_writer.py --dry-run     # print, touch nothing
+    scripts/quinn_recovery_writer.py --write       # append to the journal
+
+It observes real run receipts (the scheduler's own history for Quinn's
+lanes), classifies each failure, and writes a contract-conformant row. It is
+idempotent: re-running it over the same receipts writes nothing new. It
+never starts, restarts, publishes or sends anything.
+
+## 11. Open items for Orion
+
+- Confirm the phase list covers the stages the other bots actually use (there
+  is no research phase in the current contract — say so if one is needed), or
   ask for additions. The list is closed, so anything outside it renders as
   unknown rather than as a broken label.
 - Confirm the three-retries-per-incident budget is right per lane.
 - Confirm who reads requires_attention rows and on what cadence.
+- Confirm the job ids each peer needs are in section 4. Rod's BD lanes
+  (`bd-am`, `bd-pm`) and Nova's are the obvious gaps to check.
