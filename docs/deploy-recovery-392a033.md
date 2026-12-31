@@ -1,0 +1,144 @@
+# Mission Control V2 — recovery progress deploy runbook
+
+**Commit:** 392a033d63f8801f4be93ac2687cac7b6012b6b1
+**Repo:** https://github.com/strognoff/openclaw-mission-control (origin/main = 392a033)
+**Prepared by:** Quinn · 2026-12-31 12:35 UTC
+
+---
+
+## What this deploys
+
+A read-only **Recovery** panel on the existing Mission Control dashboard, showing
+stage-aware recovery progress for each bot. The recovery block rides the snapshot
+the passive collector already publishes — there is **no new route, no new SSE
+channel, no extra poll and no model call**.
+
+## Why it needs root
+
+Two things are root-only:
+
+1. /opt/menuboard-mc-v2 is root-owned (mode 0755).
+2. The production SQLite DB /var/lib/menuboard-mc-v2-api/mission-control.db is
+   root-only (the unit runs with DynamicUser=yes + StateDirectory= +
+   ProtectSystem=strict).
+
+## Safety properties of the change
+
+- **Additive + nullable.** The only schema change is one nullable column:
+  Snapshot.recovery String?. Existing rows stay valid; pre-feature snapshots
+  still validate against the API schema.
+- **No data migration.** No backfill, no rewrite of existing rows.
+- **The README forbids prisma db push against an existing production DB.**
+  The DB step below is a hand-written ALTER TABLE, not db push.
+- **The collector is passive and read-only.** It reads a journal file and
+  publishes a snapshot. It starts nothing, writes nothing, republishes nothing.
+- **Backfill is not attempted.** Snapshots taken before the deploy have no
+  recovery value and render as "no recovery tracked" — correct, not a gap.
+
+---
+
+## Step 0 — pre-flight (read-only, safe)
+
+    cd /opt/menuboard-mc-v2
+    git fetch origin
+    git log --oneline -1 origin/main      # expect: 392a033 feat(recovery): ...
+
+Confirm the three units are healthy before touching anything:
+
+    systemctl status menuboard-mc-v2-api menuboard-mc-v2-collector menuboard-mc-v2-web --no-pager
+
+**Take a backup of the production DB first.** This is the only irreversible thing
+in the runbook, so do it even though the change is additive:
+
+    cp -a /var/lib/menuboard-mc-v2-api/mission-control.db           /var/lib/menuboard-mc-v2-api/mission-control.db.bak-pre-recovery-392a033
+
+## Step 1 — deploy the new tree
+
+    cd /opt/menuboard-mc-v2
+    git checkout 392a033
+    git log --oneline -1               # expect: 392a033
+
+If /opt/menuboard-mc-v2 is not a git checkout, instead copy the built
+artifacts from a clean checkout of 392a033 — preserve the existing
+.orion-* and .rollback-* directories that are already in that tree.
+
+## Step 2 — add the column (additive, non-destructive)
+
+**Do NOT run prisma db push against this DB.** Use a plain ALTER TABLE:
+
+    sqlite3 /var/lib/menuboard-mc-v2-api/mission-control.db       "ALTER TABLE Snapshot ADD COLUMN recovery TEXT;"
+
+Verify it landed and that nothing was dropped:
+
+    sqlite3 /var/lib/menuboard-mc-v2-api/mission-control.db ".schema Snapshot" | grep recovery
+    sqlite3 /var/lib/menuboard-mc-v2-api/mission-control.db "PRAGMA integrity_check;"
+
+Expected: recovery TEXT present, integrity_check returns ok.
+
+## Step 3 — regenerate the Prisma client + build
+
+    cd /opt/menuboard-mc-v2
+    MC_DATABASE_URL="file:/var/lib/menuboard-mc-v2-api/mission-control.db"       ./runtime/node ./node_modules/prisma/build/index.js generate       --schema ./apps/api/prisma/schema.prisma
+
+Then build the three apps the same way the existing deploy does (see
+ops/v2/ in the deployed tree for the exact build invocation).
+
+## Step 4 — restart the three units
+
+    systemctl restart menuboard-mc-v2-api
+    systemctl restart menuboard-mc-v2-collector
+    systemctl restart menuboard-mc-v2-web
+
+They can be restarted in any order; the collector tolerates the API being
+briefly unavailable and retries on its next poll (30s).
+
+## Step 5 — live read-back (no fabricated incidents)
+
+Do **not** hand-write a snapshot to make the panel look populated. The panel must
+show what the collector actually publishes.
+
+    # 1. is the collector healthy and polling?
+    journalctl -u menuboard-mc-v2-collector -n 40 --no-pager
+
+    # 2. does the API return the new column for existing snapshots?
+    #    (recovery should be null/absent for pre-deploy snapshots - that is correct)
+    curl -sS -H "authorization: Bearer <api-key from the unit's CREDENTIALS_DIRECTORY>"          http://127.0.0.1:8794/v1/agents/snapshots?limit=1 | head -c 2000
+
+    # 3. is the dashboard serving the panel?
+    curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8791/agents/login
+
+The collector will pick up each bot's own recovery journal if that bot writes one
+to state/recovery/journal.jsonl. A bot that does not yet write that file will
+simply show no recovery entry — which is the correct "unknown", not a fault.
+
+## Step 6 — rollback (if needed)
+
+    systemctl stop menuboard-mc-v2-api menuboard-mc-v2-collector menuboard-mc-v2-web
+    cp -a /var/lib/menuboard-mc-v2-api/mission-control.db.bak-pre-recovery-392a033           /var/lib/menuboard-mc-v2-api/mission-control.db
+    cd /opt/menuboard-mc-v2 && git checkout ab362ee
+    # then rebuild + restart as in step 3/4
+
+Note: rolling back the code but **not** the column is also safe — the column is
+nullable and unused by the old code. Only restore the DB backup if the DB
+itself is suspect.
+
+---
+
+## What was verified before this runbook was written
+
+All against a **local verification stack** (fresh throwaway SQLite DB on port
+8894, dashboard on 8896) — **not** against production:
+
+- Full chain end to end through the real entry point a user uses:
+  journal -> collector reader -> projector -> POST /v1/agents/snapshots (202) ->
+  SQLite -> GET /v1/agents/snapshots -> authenticated dashboard render.
+- The rendered panel shows: Recovery / 1 tracked / Needs attention / df-pm /
+  quinn / stage Media / Class Validation / Attempts 0/3 / Action Held for review.
+- Privacy scan of the rendered HTML: no filesystem paths, no stack traces, no
+  URLs, no raw error text, no tokens.
+- Test counts: shared 34, collector 132, dashboard 127, api 47 — all passing.
+- The API read-back returned the newest journal row per incident key
+  (requires_attention, not the earlier classified row).
+
+**Not yet verified:** anything against production. This runbook is what makes
+that verification possible.
