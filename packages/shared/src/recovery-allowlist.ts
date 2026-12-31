@@ -43,6 +43,14 @@ export const RECOVERY_JOB_IDS = [
   "linkedin-daily",
   "bd-am",
   "bd-pm",
+  "rod-friends-ptbr",
+  "rod-truck-ptbr",
+  "rod-friends-overnight",
+  "rod-maintenance",
+  "jarvis-calendar",
+  "nova-local-backup",
+  "nova-linkedin",
+  "nova-eilik",
 ] as const;
 
 export type RecoveryJobId = (typeof RECOVERY_JOB_IDS)[number];
@@ -66,6 +74,14 @@ export const RECOVERY_JOB_LABELS: Record<RecoveryJobId, string> = {
   "linkedin-daily": "LinkedIn · Recover daily news video",
   "bd-am": "Big Dino · Recover video pipeline",
   "bd-pm": "Big Dino · Recover video pipeline",
+  "rod-friends-ptbr": "Big Dino · Recover PT-BR friends batch",
+  "rod-truck-ptbr": "Big Dino · Recover PT-BR truck batch",
+  "rod-friends-overnight": "Big Dino · Recover overnight friends batch",
+  "rod-maintenance": "Big Dino · Recover maintenance step",
+  "jarvis-calendar": "Jarvis · Recover calendar sync",
+  "nova-local-backup": "Nova · Recover local backup",
+  "nova-linkedin": "Nova · Recover LinkedIn publish",
+  "nova-eilik": "Nova · Recover Eilik device sync",
 };
 
 /**

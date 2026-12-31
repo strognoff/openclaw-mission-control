@@ -135,6 +135,14 @@ resolves them to. **The writer writes only the id.**
 | `linkedin-daily` | LinkedIn · Recover daily news video |
 | `bd-am` | Big Dino · Recover video pipeline |
 | `bd-pm` | Big Dino · Recover video pipeline |
+| `rod-friends-ptbr` | Big Dino · Recover PT-BR friends batch |
+| `rod-truck-ptbr` | Big Dino · Recover PT-BR truck batch |
+| `rod-friends-overnight` | Big Dino · Recover overnight friends batch |
+| `rod-maintenance` | Big Dino · Recover maintenance step |
+| `jarvis-calendar` | Jarvis · Recover calendar sync |
+| `nova-local-backup` | Nova · Recover local backup |
+| `nova-linkedin` | Nova · Recover LinkedIn publish |
+| `nova-eilik` | Nova · Recover Eilik device sync |
 
 A job id outside this list is not an error: the incident is still reported,
 it just carries no label. **A peer that needs a lane that is not here should
@@ -146,6 +154,7 @@ in TypeScript AND in Python, in the same commit, or the drift test fails.
 **phase**
 
     unknown | plan | media | render | upload | publish | deliver
+    maintenance | calendar | backup | verify | thumbnail
 
 **status**
 
@@ -247,11 +256,15 @@ never starts, restarts, publishes or sends anything.
 
 ## 11. Open items for Orion
 
-- Confirm the phase list covers the stages the other bots actually use (there
-  is no research phase in the current contract — say so if one is needed), or
-  ask for additions. The list is closed, so anything outside it renders as
-  unknown rather than as a broken label.
+- The phase list now also covers `maintenance`, `calendar`, `backup`,
+  `verify` and `thumbnail`, for the peer lanes that are not video
+  pipelines. There is still no `research` phase — say so if one is needed.
+  The list is closed, so anything outside it renders as unknown rather than
+  as a broken label.
 - Confirm the three-retries-per-incident budget is right per lane.
 - Confirm who reads requires_attention rows and on what cadence.
-- Confirm the job ids each peer needs are in section 4. Rod's BD lanes
-  (`bd-am`, `bd-pm`) and Nova's are the obvious gaps to check.
+- The job ids each peer needs are in section 4: Rod's PT-BR friends and
+  truck batches, his overnight batch and his maintenance step; Jarvis's
+  calendar sync; Nova's local backup, her LinkedIn publish and her Eilik
+  device sync. A peer that needs a lane that is still not here should ask
+  for an addition rather than inventing one.

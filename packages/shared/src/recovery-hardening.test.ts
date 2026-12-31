@@ -338,6 +338,10 @@ describe("secrets and PII cannot travel in whitelisted fields", () => {
     ]);
     expect([...RECOVERY_PHASES]).toEqual([
       "unknown","plan","media","render","upload","publish","deliver",
+      // Peer lanes report maintenance, calendar, backup, verify and
+      // thumbnail work, so those phases are part of the closed
+      // vocabulary. The list is still closed: nothing else is accepted.
+      "maintenance","calendar","backup","verify","thumbnail",
     ]);
     expect([...RECOVERY_CLASSES]).toEqual([
       "unknown","transient","provider","rate","admission","data","validation","auth","permanent",

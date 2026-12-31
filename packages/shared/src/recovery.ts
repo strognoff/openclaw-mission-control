@@ -75,6 +75,11 @@ export const RECOVERY_PHASES = [
   "upload",
   "publish",
   "deliver",
+  "maintenance",
+  "calendar",
+  "backup",
+  "verify",
+  "thumbnail",
 ] as const;
 
 export type RecoveryPhase = (typeof RECOVERY_PHASES)[number];
@@ -216,6 +221,18 @@ export const MAX_RECOVERY_LABEL = 120;
 
 /** Maximum length of an opaque incident key. */
 export const MAX_RECOVERY_KEY = 96;
+
+/**
+ * Upper bound on an attempt counter.
+ *
+ * A recovery has a BOUNDED attempt budget by definition: the whole point
+ * of `maxAttempts` is that the recovery stops when the budget is spent.
+ * So `attempt` must never exceed `maxAttempts`, and neither counter may
+ * exceed this ceiling. A writer that reports attempt 4 of 2, or attempt
+ * 100000, is reporting an incoherent state and its numbers are refused
+ * rather than displayed as if they were real.
+ */
+export const MAX_RECOVERY_ATTEMPT = 99;
 
 /**
  * Normalise an incident key.

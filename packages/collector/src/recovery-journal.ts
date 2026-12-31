@@ -29,6 +29,13 @@
  *    device, no directory). A symlink is refused outright rather than
  *    followed, so the reader cannot be redirected at a socket, a pipe or
  *    a device node.
+ *  - the open itself is NON-BLOCKING. This matters: opening a FIFO for
+ *    reading BLOCKS until a writer opens it, so a FIFO planted at the
+ *    journal path would hang the collector's poll forever. O_NONBLOCK
+ *    makes that open return immediately (with no writer it fails with
+ *    ENXIO), so the reader refuses it and moves on. Verified by a test
+ *    that creates a real FIFO with no writer and asserts the read
+ *    returns within a bounded timeout.
  *  - the size is checked BEFORE reading, and the read is hard-capped at
  *    MAX_JOURNAL_BYTES so a file that grows between stat and read
  *    cannot blow the budget.
@@ -54,11 +61,24 @@ export const MAX_JOURNAL_BYTES = 256 * 1024;
 export const MAX_JOURNAL_ROWS = 500;
 
 /**
+ * Cap on how many MALFORMED lines are examined.
+ *
+ * A journal that is mostly garbage must not be able to make the reader
+ * work for the whole file: the malformed-line budget is counted
+ * separately from the row budget, so a file of 500 broken lines is
+ * abandoned quickly rather than parsed to the end.
+ */
+export const MAX_JOURNAL_MALFORMED = 200;
+
+/**
  * How the reader gets at the file.
  *
  * The default implementation opens the path with O_NOFOLLOW so a symlink
  * is refused by the kernel, then confirms via fstat that the handle
  * refers to a regular file. Tests inject a fake.
+ *
+ * O_NONBLOCK is required, not optional: without it the open on a FIFO
+ * waits for a writer that may never come.
  */
 export interface RecoveryJournalOptions {
   /** Absolute path of the journal file. */
@@ -95,7 +115,15 @@ async function readRegularFileTail(
   try {
     // O_NOFOLLOW: a symlink at this path is an ERROR, not a redirect. The
     // string form ("r") does not set it, so the numeric flag is required.
-    handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    //
+    // O_NONBLOCK: opening a FIFO for reading blocks until a writer opens
+    // it. With no writer the open would hang forever, so the collector's
+    // poll would never return. The non-blocking open fails immediately
+    // instead, and the fstat below refuses it anyway.
+    handle = await open(
+      path,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
     const stats = await handle.stat();
     // Regular files only. A fifo, socket, device or directory is refused.
     if (!stats.isFile()) return null;
@@ -156,12 +184,16 @@ export async function parseRecoveryJournal(
   const seen = new Map<string, Record<string, unknown>>();
   let skipped = 0;
   let parsedRows = 0;
+  let malformed = 0;
 
   // Walk BACKWARD so the newest rows are seen first. Once the row cap is
   // reached, the remaining older rows are ignored — the cap bounds the
   // work, not the file.
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     if (parsedRows >= MAX_JOURNAL_ROWS) break;
+    // The malformed-line budget is a separate bound: a file that is
+    // mostly unparseable is abandoned rather than walked to the end.
+    if (malformed >= MAX_JOURNAL_MALFORMED) break;
     const trimmed = lines[i].trim();
     if (!trimmed) continue;
     let parsed: unknown;
@@ -171,10 +203,12 @@ export async function parseRecoveryJournal(
       // A torn line (the last line of a crashed append, or the first line
       // of a tail that started mid-record) is skipped, not fatal.
       skipped += 1;
+      malformed += 1;
       continue;
     }
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
       skipped += 1;
+      malformed += 1;
       continue;
     }
     const row = parsed as Record<string, unknown>;

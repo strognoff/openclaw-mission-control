@@ -87,6 +87,10 @@ RECOVERY_MAX_LABEL = 120
 RECOVERY_MAX_KEY = 96
 RECOVERY_MAX_ATTEMPT = 99
 RECOVERY_MAX_MAX_ATTEMPTS = 99
+# Cap on how many MALFORMED lines are examined. A journal that is mostly
+# garbage must not be able to make the reader walk the whole file: the
+# malformed budget is counted separately from the row budget.
+RECOVERY_MAX_MALFORMED = 100
 
 # NOTE: this tuple is the canonical status vocabulary and must stay
 # identical to RECOVERY_STATUSES in packages/shared/src/recovery.ts.
@@ -109,6 +113,11 @@ RECOVERY_PHASES = (
     "upload",
     "publish",
     "deliver",
+    "maintenance",
+    "calendar",
+    "backup",
+    "verify",
+    "thumbnail",
 )
 RECOVERY_CLASSES = (
     "unknown",
@@ -159,6 +168,14 @@ RECOVERY_JOB_IDS = (
     "linkedin-daily",
     "bd-am",
     "bd-pm",
+    "rod-friends-ptbr",
+    "rod-truck-ptbr",
+    "rod-friends-overnight",
+    "rod-maintenance",
+    "jarvis-calendar",
+    "nova-local-backup",
+    "nova-linkedin",
+    "nova-eilik",
 )
 
 # Allowlisted recovery job ids -> fixed label. Must stay identical to
@@ -175,6 +192,14 @@ RECOVERY_JOB_LABELS = {
     "linkedin-daily": "LinkedIn · Recover daily news video",
     "bd-am": "Big Dino · Recover video pipeline",
     "bd-pm": "Big Dino · Recover video pipeline",
+    "rod-friends-ptbr": "Big Dino · Recover PT-BR friends batch",
+    "rod-truck-ptbr": "Big Dino · Recover PT-BR truck batch",
+    "rod-friends-overnight": "Big Dino · Recover overnight friends batch",
+    "rod-maintenance": "Big Dino · Recover maintenance step",
+    "jarvis-calendar": "Jarvis · Recover calendar sync",
+    "nova-local-backup": "Nova · Recover local backup",
+    "nova-linkedin": "Nova · Recover LinkedIn publish",
+    "nova-eilik": "Nova · Recover Eilik device sync",
 }
 
 SQLITE_TIMEOUT_S = 0.2
@@ -874,7 +899,16 @@ def read_log_summary():
     day = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     path = os.path.join(home(), ".openclaw", "logs", "openclaw-"+day+".log")
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        # O_NONBLOCK: opening a FIFO for reading blocks until a writer
+        # opens it. With no writer the open would hang forever, so the
+        # collector's poll would never return. The non-blocking open
+        # fails immediately instead, and the fstat refuses it anyway.
+        fd = os.open(
+            path,
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0),
+        )
         with os.fdopen(fd, "rb") as handle:
             info = os.fstat(handle.fileno())
             if not stat.S_ISREG(info.st_mode): return []
@@ -1265,6 +1299,60 @@ def _recovery_int(value, limit):
     return 0
 
 
+def _recovery_attempts(raw):
+    """A coherent (attempt, maxAttempts) pair, or (None, None).
+
+    A recovery has a BOUNDED attempt budget by definition. So the attempt
+    must never exceed the budget, and neither counter may exceed the
+    ceiling. An incoherent pair - attempt 4 of a budget of 2, or an
+    attempt with no budget at all - is refused rather than displayed: a
+    board that shows "attempt 4 of 2" tells the owner something untrue
+    about their own pipeline.
+
+    A counter above the ceiling is not "no attempt known": it is a
+    writer whose state cannot be trusted at all. Silently zeroing the
+    number would leave the incident on the board as if it were healthy,
+    just hiding that the counter said something absurd. So the whole
+    entry is refused instead - the caller drops it.
+    """
+    raw_attempt = raw.get("attempt")
+    raw_budget = raw.get("maxAttempts")
+    has_attempt = raw_attempt is not None
+    has_budget = raw_budget is not None
+
+    def bounded(value, limit):
+        """A counter in range, or None when it must refuse the entry."""
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None
+        if value < 0 or value > limit:
+            return None
+        return value
+
+    if has_attempt:
+        attempt = bounded(raw_attempt, RECOVERY_MAX_ATTEMPT)
+        if attempt is None:
+            return None, None
+    else:
+        attempt = None
+    if has_budget:
+        max_attempts = bounded(raw_budget, RECOVERY_MAX_MAX_ATTEMPTS)
+        if max_attempts is None:
+            return None, None
+    else:
+        max_attempts = None
+    # A MISSING budget is not a contradiction: the writer simply did not
+    # declare one. The attempt is real and is kept, and the budget stays
+    # unknown. Refusing the whole entry for that would drop a genuine
+    # incident off the board, which is worse than showing an unknown.
+    if (
+        attempt is not None
+        and max_attempts is not None
+        and attempt > max_attempts
+    ):
+        return None, None
+    return attempt, max_attempts
+
+
 def _recovery_bool(value):
     """A STRICT boolean.
 
@@ -1320,6 +1408,15 @@ def _recovery_entry(raw):
         # FLAG is not proof. The status is downgraded rather than trusted,
         # so a writer cannot claim a finished recovery by writing one word.
         status = "classified"
+    attempt, max_attempts = _recovery_attempts(raw)
+    if attempt is None and max_attempts is None and (
+        raw.get("attempt") is not None or raw.get("maxAttempts") is not None
+    ):
+        # The attempt counters are incoherent or out of range. The whole
+        # entry is REFUSED rather than displayed with the numbers wiped,
+        # because showing the incident as healthy would hide the fact
+        # that the writer reported something absurd.
+        return None
     entry = {
         "incidentKey": key.strip(),
         "jobId": _recovery_job_id(raw.get("jobId")),
@@ -1328,8 +1425,8 @@ def _recovery_entry(raw):
         "status": status,
         "classifiedAs": _recovery_enum(raw.get("classifiedAs"), RECOVERY_CLASSES),
         "safeCause": _recovery_enum(raw.get("safeCause"), RECOVERY_CAUSES),
-        "attempt": _recovery_int(raw.get("attempt"), RECOVERY_MAX_ATTEMPT),
-        "maxAttempts": _recovery_int(raw.get("maxAttempts"), RECOVERY_MAX_MAX_ATTEMPTS),
+        "attempt": attempt,
+        "maxAttempts": max_attempts,
         "detectedAt": _recovery_utc(raw.get("detectedAt")),
         "updatedAt": _recovery_utc(raw.get("updatedAt")),
         "nextCheckAt": _recovery_utc(raw.get("nextCheckAt")),
@@ -1392,7 +1489,16 @@ def read_recovery():
     raw_bytes = b""
     start = 0
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        # O_NONBLOCK: opening a FIFO for reading blocks until a writer
+        # opens it. With no writer the open would hang forever, so the
+        # collector's poll would never return. The non-blocking open
+        # fails immediately instead, and the fstat refuses it anyway.
+        fd = os.open(
+            path,
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0),
+        )
         with os.fdopen(fd, "rb") as handle:
             info = os.fstat(handle.fileno())
             if not stat.S_ISREG(info.st_mode):
@@ -1421,11 +1527,16 @@ def read_recovery():
     newest = {}
     order = []
     rows = 0
+    malformed = 0
     lines = text.splitlines()
     # Walk BACKWARD so the newest rows are seen first; the row cap then
     # bounds the work at the newest end.
     for line in reversed(lines):
         if rows >= RECOVERY_MAX_ROWS:
+            break
+        # The malformed-line budget is a separate bound: a file that is
+        # mostly unparseable is abandoned rather than walked to the end.
+        if malformed >= RECOVERY_MAX_MALFORMED:
             break
         line = line.strip()
         if not line:
@@ -1435,9 +1546,11 @@ def read_recovery():
             parsed = json.loads(line)
         except Exception:
             # A torn final line is skipped, not fatal.
+            malformed += 1
             continue
         entry = _recovery_entry(parsed)
         if entry is None:
+            malformed += 1
             continue
         key = entry["incidentKey"]
         if key not in newest:

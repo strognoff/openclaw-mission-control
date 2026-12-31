@@ -27,6 +27,7 @@
 
 import {
   MAX_RECOVERY_ACTIVE,
+  MAX_RECOVERY_ATTEMPT,
   MAX_RECOVERY_KEY,
   MAX_RECOVERY_LABEL,
   MAX_RECOVERY_RECENT,
@@ -85,6 +86,27 @@ export function pickStrictUtcIso(value: unknown): string | null {
 function pickCount(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
   if (value < 0) return null;
+  if (value > MAX_RECOVERY_ATTEMPT) return null;
+  return Math.floor(value);
+}
+
+/**
+ * Read a counter that MUST be within the ceiling, or refuse the entry.
+ *
+ * This is deliberately different from pickCount: an attempt counter
+ * above the ceiling is not "no attempt known", it is a writer whose
+ * state cannot be trusted at all. Silently nulling the number would
+ * leave the incident on the board as if it were healthy - it would just
+ * be hiding that the counter said something absurd. So the whole entry
+ * is refused instead.
+ *
+ * Returns undefined for "refuse the entry", null for "not present".
+ */
+function pickBoundedCounter(value: unknown): number | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  if (value < 0) return undefined;
+  if (value > MAX_RECOVERY_ATTEMPT) return undefined;
   return Math.floor(value);
 }
 
@@ -119,8 +141,25 @@ export function normaliseRecoveryProgress(raw: unknown): RecoveryProgress | null
   const key = incidentKey as string;
   if (key.length > MAX_RECOVERY_KEY) return null;
 
-  const attempt = pickCount(raw.attempt);
-  const maxAttempts = pickCount(raw.maxAttempts);
+  const attempt = pickBoundedCounter(raw.attempt);
+  const maxAttempts = pickBoundedCounter(raw.maxAttempts);
+
+  // An out-of-range or non-numeric counter refuses the WHOLE entry,
+  // rather than being quietly turned into "no attempt known".
+  if (attempt === undefined || maxAttempts === undefined) return null;
+
+  // The attempt budget must not CONTRADICT itself: you cannot be on
+  // attempt 4 of a budget of 2, and a board that shows "attempt 4 of 2"
+  // is telling the owner something untrue about their own pipeline. A
+  // contradictory pair is refused rather than displayed.
+  //
+  // A MISSING budget is not a contradiction: the writer simply did not
+  // declare one. The attempt is real and is kept, and the budget stays
+  // unknown. Refusing the whole entry for that would drop a genuine
+  // incident off the board, which is worse than showing an unknown.
+  if (attempt !== null && maxAttempts !== null && attempt > maxAttempts) {
+    return null;
+  }
 
   // The job id is allowlisted; the LABEL is looked up, never taken from
   // the incident. A non-allowlisted id yields no label at all.

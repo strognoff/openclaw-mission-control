@@ -115,9 +115,12 @@ describe("normaliseRecoveryProgress", () => {
     expect((out?.jobLabel ?? "").length).toBeLessThanOrEqual(MAX_RECOVERY_LABEL);
   });
 
-  it("drops a negative attempt counter rather than showing it", () => {
-    const out = normaliseRecoveryProgress(entry({ attempt: -5 }));
-    expect(out?.attempt).toBeNull();
+  it("refuses an entry whose attempt counter is out of range", () => {
+    // An out-of-range counter means the writer is not speaking the
+    // contract. Silently nulling the counter would leave the incident
+    // on the board looking healthy, so the WHOLE entry is refused.
+    expect(normaliseRecoveryProgress(entry({ attempt: -5 }))).toBeNull();
+    expect(normaliseRecoveryProgress(entry({ attempt: 100000 }))).toBeNull();
   });
 
   it("drops a malformed timestamp instead of repairing it", () => {
