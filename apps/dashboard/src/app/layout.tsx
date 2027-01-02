@@ -2,6 +2,7 @@ import "./globals.css";
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
 import { logoutOwnerAction } from "@/app/login/actions";
+import { AppearanceProvider } from "@/components/AppearanceProvider";
 
 export const metadata: Metadata = {
   title: "Mission Control 2.0 | OpenClaw",
@@ -23,6 +24,7 @@ export default function RootLayout({
   return (
     <html lang="en" className="dark">
       <body>
+        <AppearanceProvider>
         {/*
           The page uses the full width of the browser window. The old
           1280px width cap left a wide, empty margin on both sides of every
@@ -102,6 +104,7 @@ export default function RootLayout({
             </div>
           </footer>
         </div>
+        </AppearanceProvider>
       </body>
     </html>
   );

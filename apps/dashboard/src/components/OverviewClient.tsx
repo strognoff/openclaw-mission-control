@@ -19,6 +19,7 @@ import { AgentCard } from "@/components/AgentCard";
 import { SummaryTiles } from "@/components/SummaryTiles";
 import { LiveActivityPanel } from "@/components/LiveActivityPanel";
 import { OfficeView } from "@/components/OfficeView";
+import { useAppearance } from "@/components/AppearanceProvider";
 import {
   useAgents,
   useEvents,
@@ -224,16 +225,7 @@ export function AgentsSection() {
   // View-mode toggle: "grid" (cards, current behaviour) vs "office"
   // (isometric-inspired scene). Persisted to localStorage. Defaults to
   // "grid" so existing users aren't surprised.
-  type ViewMode = "grid" | "office";
-  const [viewMode, setViewMode] = useState<ViewMode>("grid");
-  useEffect(() => {
-    try {
-      const stored = localStorage.getItem("mc:agents-view");
-      if (stored === "office" || stored === "grid") setViewMode(stored);
-    } catch {
-      /* localStorage unavailable */
-    }
-  }, []);
+  const { office, setOffice, viewMode, setViewMode } = useAppearance();
 
   if (agents.length === 0) {
     return (
@@ -269,11 +261,6 @@ export function AgentsSection() {
               title="Grid view"
               onClick={() => {
                 setViewMode("grid");
-                try {
-                  localStorage.setItem("mc:agents-view", "grid");
-                } catch {
-                  /* localStorage unavailable */
-                }
               }}
               className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                 viewMode === "grid"
@@ -292,11 +279,6 @@ export function AgentsSection() {
               title="Office view"
               onClick={() => {
                 setViewMode("office");
-                try {
-                  localStorage.setItem("mc:agents-view", "office");
-                } catch {
-                  /* localStorage unavailable */
-                }
               }}
               className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                 viewMode === "office"
@@ -312,7 +294,7 @@ export function AgentsSection() {
       </div>
 
       {/* Office view */}
-      {viewMode === "office" ? <OfficeView /> : null}
+      {viewMode === "office" ? <OfficeView office={office} onOfficeChange={setOffice} /> : null}
 
       {/* Online agents (grid) */}
       {viewMode === "grid" && onlineAgents.length > 0 ? (

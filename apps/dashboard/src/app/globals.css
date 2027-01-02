@@ -3,11 +3,27 @@
 @tailwind utilities;
 
 :root {
+  --mc-ink-50: 248 250 252;
+  --mc-ink-100: 241 245 249;
+  --mc-ink-200: 226 232 240;
+  --mc-ink-300: 203 213 225;
+  --mc-ink-400: 148 163 184;
+  --mc-ink-500: 145 158 179;
+  --mc-ink-600: 126 143 164;
+  --mc-ink-700: 51 65 85;
+  --mc-ink-800: 30 41 59;
+  --mc-ink-900: 15 23 42;
+  --mc-ink-950: 2 6 23;
   color-scheme: dark;
   --mc-accent: #6366f1;
   --mc-accent-2: #38bdf8;
   --mc-bg: #020617;
 }
+
+html[data-mc-theme="slate"] { --mc-bg:#10151d; --mc-accent:#38bdf8; --mc-accent-2:#a5b4fc; --mc-ink-950:12 17 25; --mc-ink-900:25 33 45; --mc-ink-800:43 56 72; --mc-ink-700:62 78 96; --mc-ink-600:128 148 168; --mc-ink-500:145 165 183; --mc-ink-400:167 186 203; --mc-ink-300:201 216 228; --mc-ink-200:224 235 242; --mc-ink-100:239 246 250; --mc-ink-50:248 252 253; }
+html[data-mc-theme="forest"] { --mc-bg:#071b19; --mc-accent:#34d399; --mc-accent-2:#fbbf24; --mc-ink-950:4 20 18; --mc-ink-900:10 37 32; --mc-ink-800:20 59 48; --mc-ink-700:34 82 63; --mc-ink-600:111 153 121; --mc-ink-500:131 170 139; --mc-ink-400:157 191 160; --mc-ink-300:196 218 196; --mc-ink-200:221 235 221; --mc-ink-100:239 247 238; --mc-ink-50:249 252 247; }
+html[data-mc-theme="plum"] { --mc-bg:#1c1027; --mc-accent:#c084fc; --mc-accent-2:#f0abfc; --mc-ink-950:24 12 35; --mc-ink-900:42 22 58; --mc-ink-800:64 36 83; --mc-ink-700:88 53 110; --mc-ink-600:160 128 183; --mc-ink-500:174 144 195; --mc-ink-400:188 158 207; --mc-ink-300:214 194 228; --mc-ink-200:231 219 239; --mc-ink-100:244 238 249; --mc-ink-50:251 249 252; }
+html[data-mc-theme="ember"] { --mc-bg:#24130d; --mc-accent:#fb923c; --mc-accent-2:#facc15; --mc-ink-950:31 16 10; --mc-ink-900:51 27 17; --mc-ink-800:77 42 25; --mc-ink-700:105 59 34; --mc-ink-600:185 130 90; --mc-ink-500:195 143 101; --mc-ink-400:205 155 115; --mc-ink-300:226 190 156; --mc-ink-200:239 215 190; --mc-ink-100:248 235 220; --mc-ink-50:253 249 244; }
 
 html,
 body {
@@ -155,6 +171,11 @@ body {
 
 /* Selection styling so it feels consistent with the brand */
 ::selection { background: rgba(99, 102, 241, 0.4); color: #f8fafc; }
+
+html[data-mc-theme="slate"] .mc-grad-text, html[data-mc-theme="slate"] .mc-link { color:#7dd3fc; }
+html[data-mc-theme="forest"] .mc-grad-text, html[data-mc-theme="forest"] .mc-link { color:#6ee7b7; }
+html[data-mc-theme="plum"] .mc-grad-text, html[data-mc-theme="plum"] .mc-link { color:#d8b4fe; }
+html[data-mc-theme="ember"] .mc-grad-text, html[data-mc-theme="ember"] .mc-link { color:#fdba74; }
 
 /* Isometric Pixel Office: local static art, browser-only sprite animation. */
 .office-pixel-scene { position:relative; width:100%; aspect-ratio:16/9; isolation:isolate; overflow:hidden; background:#34495d; }

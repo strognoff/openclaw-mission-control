@@ -223,3 +223,61 @@ test.describe("live activity feed", () => {
     await expect(header).toContainText("observation");
   });
 });
+test("successful login rotates theme and office once, failure/reload/navigation do not", async ({page}) => {
+  await signIn(page);
+  const preference=()=>page.evaluate(()=>JSON.parse(localStorage.getItem("mc:appearance-v1")||"null"));
+  await expect.poll(async()=> (await preference())?.loginEvent).toMatch(/^[0-9a-f-]{36}$/);
+  const first=await preference();
+  await page.reload();
+  await expect.poll(preference).toEqual(first);
+  // A copied or fabricated success query must not change cosmetic state.
+  await page.goto(dashboardUrl("/?mc_login=success"));
+  await expect.poll(preference).toEqual(first);
+  await page.getByRole("button",{name:/Sign out/i}).click();
+  await page.waitForURL(/\/login/);
+  await page.getByLabel(/Owner token/i).fill("wrong-test-owner-token");
+  await page.getByRole("button",{name:/Sign in/i}).click();
+  await page.waitForURL(/error=invalid/);
+  await expect.poll(preference).toEqual(first);
+  await signIn(page);
+  await expect.poll(async()=> (await preference())?.loginEvent).not.toBe(first.loginEvent);
+  const second=await preference();
+  expect(second.theme).not.toBe(first.theme);expect(second.office).not.toBe(first.office);
+  await expect(page.locator("html")).toHaveAttribute("data-mc-theme",second.theme);
+  await page.reload();
+  await expect.poll(preference).toEqual(second);
+});
+
+test("all three offices display four distinct role sprites and valid anchored activity on desktop and mobile",async({page})=>{
+  await signIn(page);
+  const panel=page.getByTestId("agent-office-panel");
+  if(!(await panel.evaluate(el=> (el as HTMLDetailsElement).open))) await panel.locator("summary").click();
+  await panel.getByRole("tab",{name:"Office view"}).click();
+  const scene=page.getByTestId("office-scene");
+  for(const [room,label] of [["classic","Classic"],["atrium","Atrium"],["workshop","Workshop"]]){
+    await panel.getByRole("button",{name:label,exact:true}).click();
+    await expect(scene).toHaveAttribute("data-office",room);
+    if(room!=="classic"){
+      await expect.poll(async()=>scene.locator("img.office-pixel-backdrop").evaluate((img:HTMLImageElement)=>img.complete&&img.naturalWidth===1536)).toBeTruthy();
+    }
+    const roles=await scene.locator("[data-character]").evaluateAll(nodes=>nodes.map(n=>n.getAttribute("data-character")));
+    expect(new Set(roles)).toEqual(new Set(["jarvis","nova","quinn","rod"]));
+    await expect(scene.getByTestId("office-character-alpha")).toHaveAttribute("data-activity","running");
+    await expect(scene.getByTestId("office-character-bravo")).toHaveAttribute("data-activity","idle");
+    await page.setViewportSize({width:1440,height:900});
+    await scene.screenshot({path:test.info().outputPath("office-"+room+"-desktop.png"),animations:"disabled"});
+    await page.setViewportSize({width:390,height:844});
+    await expect(scene).toBeVisible();
+    if(room!=="classic") await expect.poll(async()=>scene.locator("img.office-pixel-backdrop").evaluate((img:HTMLImageElement)=>img.complete&&img.naturalWidth===1536&&getComputedStyle(img).visibility==="visible")).toBeTruthy();
+    await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    await page.waitForTimeout(250);
+    expect(await scene.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBeTruthy();
+    await expect(scene.locator(".office-pixel-character")).toHaveCount(4);
+    await scene.screenshot({path:test.info().outputPath("office-"+room+"-mobile.png"),animations:"disabled"});
+  }
+  const chosen=await page.evaluate(()=>JSON.parse(localStorage.getItem("mc:appearance-v1")!));
+  await scene.getByTestId("office-character-alpha").click();
+  await page.waitForURL(/\/alpha$/);
+  await page.goBack();
+  await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem("mc:appearance-v1")!))).toEqual(chosen);
+});

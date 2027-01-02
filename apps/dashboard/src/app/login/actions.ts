@@ -21,6 +21,7 @@ import {
 } from "@/lib/owner-auth";
 import { dashboardBasePath } from "@/lib/owner-session";
 import { dashboardActionRedirect } from "@/lib/dashboard-paths";
+import { APPEARANCE_COOKIE } from "@/lib/appearance";
 
 async function actionTarget(route: string, base: string): Promise<string> {
   // Fetch server actions are navigated by the client router, which adds basePath.
@@ -50,6 +51,11 @@ export async function loginOwnerAction(formData: FormData): Promise<void> {
     value,
     ownerCookieOptions({ basePath: base })
   );
+  // Separate cosmetic-only random marker. Never expose the signed owner
+  // session or token. It changes only after an actual successful login.
+  (await cookies()).set(APPEARANCE_COOKIE, crypto.randomUUID(), {
+    ...ownerCookieOptions({ basePath: base }), httpOnly: false,
+  });
   redirect(await actionTarget("/", base));
 }
 
@@ -59,5 +65,6 @@ export async function logoutOwnerAction(): Promise<void> {
     name: OWNER_SESSION_COOKIE,
     path: base,
   });
+  (await cookies()).delete({ name: APPEARANCE_COOKIE, path: base });
   redirect(await actionTarget("/login", base));
 }

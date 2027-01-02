@@ -6,8 +6,10 @@ import type { Agent } from "@openclaw-mc/shared";
 import { ACTIVITY_TONES, deriveLiveAgentState, type LiveAgentState } from "@/lib/live-state";
 import { useAgents, useLiveAgentStates, useNow } from "@/components/LiveStreamProvider";
 import { OfficeFallback } from "@/components/OfficeFallback";
+import { RolePixelCharacter } from "@/components/RolePixelCharacter";
+import type { Office } from "@/lib/appearance";
 
-interface Props { hrefBase?: string }
+interface Props { hrefBase?: string; office?: Office; onOfficeChange?: (office: Office) => void }
 const CAST = [
   { name: "Jarvis", color: "#5db5ed", dark: "#285582", light: "#d2f0ff", icon: "J", desk: [26, 48], idle: [31, 56], artDesk:[33, 68], artIdle:[31, 76] },
   { name: "Nova", color: "#f2c955", dark: "#a97528", light: "#fff1b6", icon: "N", desk: [40, 36], idle: [44, 45], artDesk:[41, 51], artIdle:[42, 62] },
@@ -26,33 +28,6 @@ export function officeSlots(agents: Agent[]) {
   return assigned.map(slot => ({ ...slot, agent: slot.agent ?? remaining.shift() })).filter((slot): slot is {cast: Cast; agent: Agent} => !!slot.agent);
 }
 
-function PixelCharacter({ cast }: { cast: Cast }) {
-  const c = cast.color, d = cast.dark, l = cast.light;
-  return (
-    <svg className="office-pixel-character" viewBox="0 0 24 30" shapeRendering="crispEdges" aria-hidden="true">
-      <path d="M5 28h14v2H5z" fill="#162b42" opacity=".35"/>
-      <g className="office-pixel-body">
-        <g className="office-pixel-leg-a"><path d="M6 23h5v5H5v-2h1z" fill="#172940"/><path d="M7 24h3v2H7z" fill={d}/></g>
-        <g className="office-pixel-leg-b"><path d="M13 23h5v3h1v2h-6z" fill="#172940"/><path d="M14 24h3v2h-3z" fill={d}/></g>
-        <path d="M8 14h8v2h3v9H5v-9h3z" fill="#18263a"/>
-        <path d="M7 16h10v7H7z" fill={c}/><path d="M15 16h2v7h-2z" fill={d}/>
-        <path d="M8 17h3v2H8z" fill={l}/><path d="M11 21h3v1h-3z" fill="#26374d"/>
-        <g className="office-pixel-arm-a"><path d="M3 16h3v7H3z" fill="#172940"/><path d="M4 17h2v4H4z" fill={d}/><path d="M3 21h3v2H3z" fill={l}/></g>
-        <g className="office-pixel-arm-b"><path d="M18 16h3v7h-3z" fill="#172940"/><path d="M18 17h2v4h-2z" fill={d}/><path d="M18 21h3v2h-3z" fill={l}/></g>
-        {cast.icon === "J" ? <path d="M11 0h2v4h-2zM10 0h4v2h-4z" fill={c}/> :
-         cast.icon === "N" ? <path d="M7 1h2v3H7zM15 1h2v3h-2zM9 2h6v2H9z" fill={l}/> :
-         cast.icon === "Q" ? <path d="M4 4h3V2h2v3H7v8H4zM17 2h2v2h2v9h-3V5h-1z" fill={d}/> :
-         <path d="M7 1h10v2h3v3H4V3h3z" fill={c}/>}
-        <path d="M7 3h10v2h3v8h-3v2H7v-2H4V5h3z" fill="#19273c"/>
-        <path d="M7 5h10v2h2v5h-2v2H7v-2H5V7h2z" fill={c}/><path d="M16 5h1v2h2v5h-2v2h-2V7h1z" fill={d}/>
-        <path d="M7 7h10v5H7z" fill="#1b2d43"/><path d="M8 8h8v1H8z" fill="#314b63"/>
-        <g className="office-pixel-eyes" fill={l}><path d="M9 9h2v2H9zM14 9h2v2h-2z"/></g>
-        <path d="M4 8h1v3H4zM19 8h1v3h-1z" fill={l}/>
-      </g>
-    </svg>
-  );
-}
-
 function OfficeCharacter({ agent, cast, state, hrefBase, privateArt }: { agent: Agent; cast: Cast; state: LiveAgentState; hrefBase: string; privateArt: boolean }) {
   const working = state.activity === "running";
   const stale = state.activity === "stale" || state.activity === "unavailable";
@@ -63,7 +38,7 @@ function OfficeCharacter({ agent, cast, state, hrefBase, privateArt }: { agent: 
       data-activity={state.activity} data-concern={concern ? "true" : "false"}
       style={{left: `${x}%`, top: `${y}%`, "--agent-color": cast.color} as React.CSSProperties}
       aria-label={`${agent.name} — ${state.activity}`} title={`${agent.name} — ${state.detail}`}>
-      <span className="office-pixel-sprite"><PixelCharacter cast={cast}/></span>
+      <span className="office-pixel-sprite"><RolePixelCharacter cast={cast}/></span>
       {working && <span className="office-pixel-work-signal" aria-hidden="true"><i/><i/><i/></span>}
       {concern && <span className="office-pixel-warning" aria-label="Needs attention">!</span>}
       <span className="office-pixel-name"><b>{agent.name}</b><small>{state.headline}</small></span>
@@ -71,11 +46,12 @@ function OfficeCharacter({ agent, cast, state, hrefBase, privateArt }: { agent: 
   );
 }
 
-export function OfficeView({ hrefBase = "" }: Props = {}) {
+export function OfficeView({ hrefBase = "", office = "classic", onOfficeChange }: Props = {}) {
   const allAgents = useAgents();
   const states = useLiveAgentStates();
   const now = useNow();
   const [privateArt, setPrivateArt] = useState(false);
+  const assetBase = (process.env.NEXT_PUBLIC_MC_API_PROXY || "/agents/api/v1/agents").replace(/\/api\/v1\/agents$/, "");
   const slots = useMemo(() => officeSlots(allAgents), [allAgents]);
   const known = new Set(slots.map(slot => slot.agent.id));
   const others = allAgents.filter(a=>!known.has(a.id));
@@ -85,13 +61,13 @@ export function OfficeView({ hrefBase = "" }: Props = {}) {
     <div className="mc-card overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-ink-800/80">
         <div><p className="text-xs uppercase tracking-[.18em] text-indigo-300 font-semibold">OpenClaw · Pixel Office</p><p className="text-xs text-ink-400">Select a teammate to see live job details.</p></div>
-        <span className="text-[11px] text-ink-400">{slots.length} workstations · live observations</span>
+        <div className="flex flex-wrap items-center gap-2"><div role="group" aria-label="Office background" className="flex flex-wrap gap-1">{([ ["classic", "Classic"], ["atrium", "Atrium"], ["workshop", "Workshop"] ] as const).map(([id, label]) => <button key={id} type="button" aria-pressed={office === id} onClick={() => onOfficeChange?.(id)} className={`rounded-md border px-2 py-1 text-[11px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-300 ${office === id ? "border-indigo-300 bg-indigo-400/20 text-ink-100" : "border-ink-700 text-ink-300 hover:bg-ink-800"}`}>{label}</button>)}</div><span className="text-[11px] text-ink-400">{slots.length} workstations · live observations</span></div>
       </div>
-      <div className="office-pixel-scene" data-testid="office-scene" data-art={privateArt?"local":"vector"} role="region" aria-label={`Virtual office with ${slots.length} agents`}>
-        {!privateArt && <OfficeFallback/>}
+      <div className="office-pixel-scene" data-testid="office-scene" data-office={office} data-art={office === "classic" ? privateArt ? "local" : "vector" : office} role="region" aria-label={`Virtual office with ${slots.length} agents`}>
+        {office === "classic" ? (!privateArt && <OfficeFallback/>) : <img src={`${assetBase}/office-${office}.svg`} width={1536} height={864} alt="" aria-hidden="true" className="office-pixel-backdrop" />}
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={(process.env.NEXT_PUBLIC_MC_API_PROXY || "/agents/api/v1/agents").replace(/\/api\/v1\/agents$/, "/api/office-art")} width={1536} height={864} alt="" aria-hidden="true" className="office-pixel-backdrop" style={{visibility:privateArt?"visible":"hidden"}} onLoad={()=>setPrivateArt(true)} onError={()=>setPrivateArt(false)}/>
-        {slots.map(({agent,cast}) => <OfficeCharacter key={agent.id} agent={agent} cast={cast} state={states.get(agent.id) ?? deriveLiveAgentState(undefined, now)} hrefBase={hrefBase} privateArt={privateArt}/>)}
+        {office === "classic" ? <img src={(process.env.NEXT_PUBLIC_MC_API_PROXY || "/agents/api/v1/agents").replace(/\/api\/v1\/agents$/, "/api/office-art")} width={1536} height={864} alt="" aria-hidden="true" className="office-pixel-backdrop" style={{visibility:privateArt?"visible":"hidden"}} onLoad={()=>setPrivateArt(true)} onError={()=>setPrivateArt(false)}/> : null}
+        {slots.map(({agent,cast}) => <OfficeCharacter key={agent.id} agent={agent} cast={cast} state={states.get(agent.id) ?? deriveLiveAgentState(undefined, now)} hrefBase={hrefBase} privateArt={office === "classic" && privateArt}/>)}
       </div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 p-3">
         {allAgents.map(agent => {

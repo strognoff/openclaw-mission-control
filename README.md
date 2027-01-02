@@ -971,3 +971,9 @@ MIT. See [LICENSE](./LICENSE).
 - Conventional commits. PRs land via squash.
 ### Optional physical Eilik status feed
 The collector can project its already collected in-memory snapshots into a fixed four-bot, sanitized read-only feed. Off by default; when explicitly enabled, only a literal private Quinn tailnet address and exact Nova socket peer are allowed. GET /eilik-status on the separate private listener (8795); no public nginx route, owner token, raw job identifiers, logs or credentials. Initial baseline is quiet, only a new meaningful observed failure/recovery generates an opaque event. Unknown or stale data does not prove a bot is down. No added host polling, model calls, or publication claims.
+
+### Login appearance and pixel office (dashboard-only)
+
+Each successful owner login now changes both the dashboard palette (Midnight, Slate, Forest, Plum, Ember) and the room (Classic, Atrium, Workshop) without immediately repeating the browser's last choice. The server issues a separate random cosmetic login marker only after valid authentication; the signed HttpOnly owner session and token remain unchanged and never reach JavaScript. Browser storage consumes that marker once. Reload, navigation, failed login, a copied query string, and SSE events do not re-roll visual preferences. Explicit Grid/Office and room choices remain browser-local.
+
+The two new rooms and four role-specific pixel characters are original local vector artwork; Classic retains the private generated backdrop and existing fallback. Jarvis uses a calculator and glasses, Nova an operations hardhat/tablet, Quinn a reporter headset and microphone, Rod an orange cap/camera. The original fixed slot map, activity-derived movement, accessible detail links and reduced-motion behavior remain unchanged. Appearance is entirely client-side and adds no collector polls, model calls, bot skills or writes. Palette text contrast is regression-tested against the dashboard card surface.
